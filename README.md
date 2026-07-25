@@ -8,9 +8,6 @@ ledger app in its own right; it exists to exercise the library's horizontal-scal
 delivery guarantees, ordering trade-offs, and crash recovery under real Dockerized load — not just
 the library's own unit/integration tests exercising it in isolation.
 
-See [`plan.md`](plan.md) for the original design spec, [`PROGRESS.md`](PROGRESS.md) for build
-history and current status, and [`lib-feedback.md`](lib-feedback.md) for every library issue found
-along the way (all since fixed upstream).
 
 ## Architecture
 
