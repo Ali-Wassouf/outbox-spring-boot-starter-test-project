@@ -1,0 +1,53 @@
+spring:
+  application:
+    name: ledger-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger}
+    username: ${DB_USERNAME:ledger}
+    password: ${DB_PASSWORD:ledger}
+    hikari:
+      # Default is 10 per instance - at 10 replicas (M6) that alone saturates Postgres's default
+      # max_connections=100 with zero headroom left for ledger-consumer or anything else. 5 is
+      # still comfortably more than this demo's per-instance concurrency needs.
+      maximum-pool-size: 5
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    # We own the outbox schema DDL directly here (V1/V2, copied from outbox-core's reference DDL)
+    # since the library itself now never ships or manages its own migrations at all - provisioning
+    # outbox_event/relay_instance is entirely the consuming app's responsibility. See
+    # lib-feedback.md and the library's own README "Schema setup" section.
+    locations: classpath:db/migration/ledger
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Not Spring Kafka's own JsonSerializer: that class is still hard-compiled against Jackson 2
+      # regardless of Spring Boot version. KafkaAccountEventHandler serializes payloads to JSON
+      # itself via the app's own Jackson 3 ObjectMapper instead - see lib-feedback.md.
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
+outbox:
+  relay:
+    partitioning:
+      enabled: true          # the whole point of M6
+    partition-count: 64      # default; comfortably > 10 instances
+    poll-interval: 1s
+    batch-size: 50
+    instance-heartbeat-interval: 5s
+    instance-heartbeat-timeout: 15s
+    partition-refresh-interval: 10s
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always

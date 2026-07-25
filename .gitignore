@@ -1,0 +1,6 @@
+target/
+.idea/
+.claude/
+*.class
+.DS_Store
+.m2-repo/
