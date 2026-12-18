@@ -9,6 +9,7 @@ import java.util.UUID;
  * consumer only knows the wire format, not the producer's Java types.
  */
 public record AccountTransactionRecordedMessage(
+        UUID transactionId,
         UUID accountId,
         String type,
         long amountCents,

@@ -1,0 +1,129 @@
+# Section 7.2. kind: model (formula with tolerance, measured/predicted), absolute ("op expr"),
+# relative (measured / last accepted baseline of this version line). Optional: variant:, mode:,
+# metric: (when the key is not the metric name), info: true (report only), warnTarget:.
+# Variables: every metric of the run plus the model inputs (batch, poll_interval, poll_interval_ms,
+# handler_latency_mean, handler_latency_p99, handler_latency_p99_ms, completion_writes, claim_p50,
+# cycle, cycle_measured, replicas, predicted_replica_rate, predicted_account_rate).
+
+S0:
+  consumer_rate: { kind: absolute, target: "> 0", info: true, why: "the consumer's own ceiling; later end-to-end numbers are compared with it" }
+
+S1:
+  delivered_rate: { kind: absolute, target: ">= 0.95 * committed_rate", why: "below saturation the relay keeps up with what is committed" }
+  e2e_latency_p99_ms: { kind: absolute, target: "<= 2 * poll_interval_ms + 10 * handler_latency_p99_ms + 500", why: "an event waits at most about one poll plus its batch" }
+  cycle_measured:
+    kind: model
+    formula: "cycle"
+    tolerance: { warn: 0.70, fail: 0.40 }
+    info: true
+    why: "calibration: the measured poll cycle against claim + batch x handler + writes + poll"
+  e2e_latency_p99_regression: { kind: relative, metric: e2e_latency_p99_ms, target: "<= 1.15" }
+
+S2:
+  throughput_per_replica:
+    kind: model
+    formula: "batch / (batch * handler_latency_mean + poll_interval + claim_p50)"
+    tolerance: { warn: 0.80, fail: 0.60 }
+    why: "with a backlog each replica runs fixed-delay poll cycles (7.1)"
+  scaling_efficiency_10: { kind: absolute, target: ">= 0.70", warnTarget: ">= 0.55", variant: "replicas=10", why: "rate(10) / (10 x rate(1))" }
+  e2e_latency_p99_ms_first_step: { kind: absolute, target: "<= 2 * poll_interval_ms + 10 * handler_latency_p99_ms + 500", why: "below saturation latency is a poll and a batch" }
+  e2e_latency_p99_regression: { kind: relative, metric: e2e_latency_p99_ms_first_step, target: "<= 1.15" }
+  throughput_regression: { kind: relative, metric: throughput_max, target: ">= 0.85" }
+
+S3:
+  duplicates: { kind: absolute, target: "== 0", why: "no failures injected, so nothing is sent twice" }
+  delivered_rate: { kind: absolute, target: ">= 0.95 * committed_rate", info: true }
+
+S4:
+  hot_account_rate:
+    kind: model
+    formula: "1 / cycle"
+    tolerance: { warn: 0.80, fail: 0.60 }
+    why: "PER_AGGREGATE claims at most one event of an account per poll (L7)"
+  non_hot_e2e_p99_ms: { kind: absolute, target: "<= 2 * poll_interval_ms + 10 * handler_latency_p99_ms + 1000", why: "the hot account's backlog must not starve the others" }
+
+S5:
+  failed_rows: { kind: absolute, target: "> 0", why: "0.1% poison transactions must end FAILED, not lost" }
+
+S6:
+  wasted_attempts: { kind: absolute, target: "== 0", why: "L2: rows waiting in a slow batch keep their claim" }
+  reaped: { kind: absolute, target: "== 0", why: "the claim is renewed before each handler run, so nothing waiting is reaped" }
+
+S7:
+  invariants: [C1, C3, C6, C8, C11, C19]
+  wasted_attempts: { kind: absolute, target: "== 0", why: "L1: a graceful stop releases claims without counting attempts" }
+  duplicates: { kind: absolute, target: "<= 0.001 * deliveries", info: true }
+  requests_gateway_errors: { kind: absolute, target: ">= 0", info: true, why: "nginx 502/504 for requests routed to a stopping replica; not application errors, so C9 ignores them" }
+
+S8:
+  reaped: { kind: absolute, target: "> 0", info: true, why: "kills leave PROCESSING rows; the reaper releases them" }
+  requests_not_delivered: { kind: absolute, target: "== 0" }
+
+S10:
+  failed_rows: { kind: absolute, target: "> 0", why: "poison rows must stop retrying at max-retry-duration" }
+
+S11:
+  deadlocks: { kind: absolute, target: "== 0", why: "L5: no deadlock between opposite publish orders" }
+  requests_lock_failures: { kind: absolute, target: "== 0" }
+
+S12:
+  requests_not_delivered: { kind: absolute, target: "== 0", why: "every committed transaction is delivered after the brownout" }
+
+S13:
+  drain_rate_per_replica:
+    kind: model
+    formula: "batch / (batch * handler_latency_mean + poll_interval + claim_p50)"
+    tolerance: { warn: 0.70, fail: 0.50 }
+    why: "a full backlog drains at the model's per-replica rate (L7)"
+
+S14:
+  outbox_rows: { kind: absolute, target: "<= 0.05 * deliveries + 10000", why: "L6: cleanup keeps outbox_event bounded" }
+
+S15:
+  requests_not_delivered: { kind: absolute, target: "== 0" }
+
+S19:
+  skew_error_ms: { kind: absolute, target: "<= 2000", mode: C, why: "H3: the skewed replica's JVM really runs at the configured offset (measured against Postgres by /perf/node)" }
+  clock_offset_others_max_ms: { kind: absolute, target: "<= 1000", mode: C, info: true, why: "the other replicas are not skewed" }
+  reaped: { kind: absolute, target: ">= 0", info: true, why: "reaper releases; C21 checks each one's claim age in database time" }
+
+S23:
+  # Deep phase: once the single-event accounts are gone (their heads are the oldest, so they go
+  # first), only the deep accounts are left. Each moves at most one run of max_claims events per
+  # poll, and a replica runs its accounts' runs one after another, so the cluster drains at most
+  # deep_accounts x max_claims per (poll + claim + that replica's runs x (handler + completion)).
+  deep_drain_rate:
+    kind: model
+    formula: "deep_accounts * max_claims / (poll_interval + claim_p50 + deep_accounts / replicas * max_claims * (handler_latency_mean + completion_writes))"
+    tolerance: { warn: 0.70, fail: 0.50 }
+    why: "L9: with only the deep accounts left the cluster drains at the per-aggregate ordering cap"
+  drain_rate_per_replica:
+    kind: model
+    formula: "batch / (batch * handler_latency_mean + poll_interval + claim_p50)"
+    tolerance: { warn: 0.70, fail: 0.50 }
+    info: true
+    why: "generic full-batch model; S23's backlog sits on few accounts, so deep_drain_rate is the judged one"
+  # The claim statement's own time in PostgreSQL (pg_stat_statements). The replica-side CLAIM_BATCH
+  # time also counts the successors query, building the entities and CPU throttling of a
+  # 0.35-CPU container (up to ~65 ms per 100 ms period), so it is reported, not judged.
+  claim_db_deep_mean_ms: { kind: absolute, target: "<= 10", warnTarget: "<= 50", why: "L9: the claim query stays fast while the backlog is deep (mean in PostgreSQL)" }
+  claim_db_max_ms: { kind: absolute, target: "<= 50", warnTarget: "<= 200", why: "L9: no claim query is slow, whatever the backlog (max in PostgreSQL)" }
+  claim_db_mean_ms: { kind: absolute, target: "<= 10", info: true, why: "claim query mean in PostgreSQL over the whole run" }
+  claim_p99_ms: { kind: absolute, target: "<= 50", warnTarget: "<= 200", info: true, why: "claim p99 on the replica (includes entity building and CPU throttling)" }
+  claim_p99_ms_deep: { kind: absolute, target: "<= 50", warnTarget: "<= 200", info: true, why: "replica-side claim p99 while the backlog was at least half its maximum" }
+
+S25:
+  requests_not_delivered: { kind: absolute, target: "== 0", why: "scaling up and down loses nothing" }
+  duplicates: { kind: absolute, target: "<= 0.001 * deliveries", info: true }
+
+S26:
+  failed_at_restore: { kind: absolute, target: "> 0", why: "events older than max-retry-duration dead-letter during the 30 min outage" }
+  requeued: { kind: absolute, target: "> 0", why: "L11: OutboxAdministration.requeueFailed puts the order-safe FAILED events back" }
+  skipped_out_of_order: { kind: absolute, target: ">= 0", info: true, why: "FAILED events with a later PUBLISHED version stay FAILED (orderSafeOnly)" }
+  recovery_drain_sec:
+    kind: model
+    formula: "backlog_at_restore / max(1, replicas * predicted_replica_rate - committed_rate)"
+    tolerance: { warn: 0.50, fail: 0.25 }
+    info: true
+    why: "after the outage the backlog drains at the cluster rate minus the arrival rate"
+  heap_max_mb: { kind: absolute, target: "<= 448", info: true, why: "memory stays bounded through the outage (container limit 448m)" }

@@ -1,51 +1,74 @@
+# The performance lab's stack. perf-runner drives it (project name "perflab"); it also runs as a
+# plain demo with `docker compose up -d --build` after `mvn -DskipTests package` (jars are built on
+# the host, finding B2).
+#
+# Finding T13: every image is pinned, every service has cpus and mem_limit, and Postgres keeps no
+# volume, so `docker compose down -v` always gives the next run a fresh database and topic.
+# Ledger-service reaches Postgres and Kafka through Toxiproxy so faults can be injected on those
+# links (S12); the consumer connects directly, so its side is never affected.
+
+x-service-limits: &service-limits
+  cpus: ${SVC_CPUS:-0.5}
+  mem_limit: ${SVC_MEM:-448m}
+
 services:
   postgres:
-    image: postgres:16
-    # Default max_connections=100 is exactly saturated by 10 ledger-service replicas alone
-    # (HikariCP's own default pool size is 10 per instance = 100 connections), leaving zero
-    # headroom for ledger-consumer or even an ad-hoc psql connection. Bumped alongside reducing
-    # each instance's own pool size in ledger-service's application.yml (spring.datasource.hikari.maximum-pool-size).
-    command: ["postgres", "-c", "max_connections=200"]
+    image: postgres:16.4
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - track_io_timing=on
+      - -c
+      - shared_buffers=256MB
     environment:
       POSTGRES_USER: ledger
       POSTGRES_PASSWORD: ledger
       POSTGRES_DB: ledger
     ports:
-      - "5432:5432"
+      - "${PG_HOST_PORT:-55432}:5432"   # 55432: keeps clear of a local Postgres on 5432
     volumes:
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
-      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /var/lib/postgresql/data:size=${PG_TMPFS:-2g}
+    cpus: ${PG_CPUS:-1.5}
+    mem_limit: ${PG_MEM:-1g}
+    shm_size: 256m
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ledger"]
-      interval: 5s
+      # TCP, not the socket: the image only listens on TCP once init-db.sql has run.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ledger -d ledger_consumer"]
+      interval: 2s
       timeout: 5s
-      retries: 10
+      retries: 30
 
   kafka:
     image: apache/kafka:3.8.0
     ports:
       - "9092:9092"
     environment:
-      # Two listeners: PLAINTEXT_HOST for the host machine (localhost:9092, e.g. running
-      # ledger-service directly with `java -jar` against this compose stack), PLAINTEXT for other
-      # containers on this network (kafka:29092 - needed once ledger-service itself is
-      # containerized in M4/M5, and for the one-shot topic-init job below). A single
-      # advertised.listeners=localhost:9092 (this image's default) only works for the host; any
-      # other container resolving "localhost" resolves to itself, not this broker.
+      # Three listeners: PLAINTEXT for containers (the consumer), PROXIED for ledger-service via
+      # Toxiproxy (advertised as toxiproxy:19093, so every reconnect also goes through the proxy),
+      # PLAINTEXT_HOST for perf-runner on the host.
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:29092,PLAINTEXT_HOST://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:29092,PROXIED://:29093,PLAINTEXT_HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PROXIED://toxiproxy:19093,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PROXIED:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      # Defaults are 3, which can never succeed on a single-broker cluster: the internal
-      # __consumer_offsets/__transaction_state topics fail to create, and every consumer group's
-      # FIND_COORDINATOR lookup hangs/times out as a result (no group ever gets past subscribing).
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    cpus: ${KAFKA_CPUS:-1}
+    mem_limit: ${KAFKA_MEM:-1g}
 
   kafka-init:
     image: apache/kafka:3.8.0
@@ -57,33 +80,103 @@ services:
       - |
         until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list > /dev/null 2>&1; do
           echo "waiting for kafka..."
-          sleep 2
+          sleep 1
         done
+        # Finding T11: 12 partitions, matching the consumer's listener concurrency.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists \
-          --topic account-events --partitions 3 --replication-factor 1
+          --topic account-events --partitions ${TOPIC_PARTITIONS:-12} --replication-factor 1
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    ports:
+      - "8474:8474"
+    volumes:
+      - ./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro
+    cpus: ${TOXIPROXY_CPUS:-0.35}   # peaked at 0.24 (S26); trimmed to fit the Docker VM
+    mem_limit: 128m
 
   ledger-service:
     build: ./ledger-service
     environment:
-      DB_HOST: postgres
-      DB_PORT: "5432"
+      DB_HOST: toxiproxy
+      DB_PORT: "15432"
       DB_NAME: ledger
       DB_USERNAME: ledger
       DB_PASSWORD: ledger
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      # Library defaults (5m / 1m) unless overridden - scripts/crash-test.sh (M8) exports short
-      # values before bringing the stack up so the reaper's recovery of a killed instance's
-      # PROCESSING rows is observable in the test's runtime instead of taking minutes. Leave the
-      # defaults alone for every other milestone/normal use.
-      OUTBOX_RELAY_PROCESSING_VISIBILITY_TIMEOUT: "${PROCESSING_VISIBILITY_TIMEOUT:-5m}"
-      OUTBOX_RELAY_REAPER_INTERVAL: "${REAPER_INTERVAL:-1m}"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      KAFKA_BOOTSTRAP_SERVERS: toxiproxy:19093
+      OUTBOX_RELAY_ENABLED: ${RELAY_ENABLED:-true}
+      OUTBOX_RELAY_POLL_INTERVAL: ${POLL_INTERVAL:-1s}
+      OUTBOX_RELAY_BATCH_SIZE: ${BATCH_SIZE:-50}
+      OUTBOX_RELAY_ORDERING: ${ORDERING:-PER_AGGREGATE}
+      # Runs: head plus up to n-1 consecutive versions per aggregate per claim (1 = heads only).
+      OUTBOX_RELAY_MAX_CLAIMS_PER_AGGREGATE: ${MAX_CLAIMS_PER_AGGREGATE:-10}
+      # L9: scan (default) derives heads on every claim; head-marker reads outbox_event.is_head.
+      OUTBOX_RELAY_CLAIM_STRATEGY: ${CLAIM_STRATEGY:-scan}
+      OUTBOX_RELAY_HEAD_AUDIT_INTERVAL: ${HEAD_AUDIT_INTERVAL:-5m}
+      # Finding T2: always set together; handler-timeout < processing-visibility-timeout.
+      OUTBOX_RELAY_PROCESSING_VISIBILITY_TIMEOUT: ${PROCESSING_VISIBILITY_TIMEOUT:-5m}
+      OUTBOX_RELAY_HANDLER_TIMEOUT: ${HANDLER_TIMEOUT:-8s}
+      OUTBOX_RELAY_REAPER_INTERVAL: ${REAPER_INTERVAL:-1m}
+      # L10: how long a graceful stop waits for the running poll before interrupting and releasing.
+      OUTBOX_RELAY_SHUTDOWN_GRACE_PERIOD: ${SHUTDOWN_GRACE_PERIOD:-5s}
+      # L8: DATABASE (default) or LOCAL; S19 runs the skewed replica against it.
+      OUTBOX_CLOCK_SOURCE: ${CLOCK_SOURCE:-DATABASE}
+      OUTBOX_RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-5}
+      OUTBOX_RETRY_INITIAL_INTERVAL: ${RETRY_INITIAL_INTERVAL:-1s}
+      OUTBOX_RETRY_MAX_INTERVAL: ${RETRY_MAX_INTERVAL:-5m}
+      OUTBOX_RETRY_MAX_RETRY_DURATION: ${MAX_RETRY_DURATION:-}
+      OUTBOX_CLEANUP_ENABLED: ${CLEANUP_ENABLED:-false}
+      OUTBOX_CLEANUP_INTERVAL: ${CLEANUP_INTERVAL:-24h}
+      OUTBOX_CLEANUP_RETENTION_DAYS: ${CLEANUP_RETENTION_DAYS:-30}
+      OUTBOX_CLEANUP_FAILED_RETENTION_DAYS: ${CLEANUP_FAILED_RETENTION_DAYS:-}
+      KAFKA_SEND_TIMEOUT: ${KAFKA_SEND_TIMEOUT:-5s}
+      KAFKA_DELIVERY_TIMEOUT_MS: ${KAFKA_DELIVERY_TIMEOUT_MS:-4000}
+      KAFKA_REQUEST_TIMEOUT_MS: ${KAFKA_REQUEST_TIMEOUT_MS:-2000}
+      PERF_ENABLED: ${PERF_ENABLED:-true}
+      PERF_TRACE_ENABLED: ${PERF_TRACE_ENABLED:-true}
+      PERF_TRACE_SAMPLE_PERCENT: ${PERF_TRACE_SAMPLE_PERCENT:-1}
+      PERF_SCHEDULER_STEALING: ${PERF_SCHEDULER_STEALING:-false}
+      # H1: adds db/migration/perf (the outbox_event audit trigger) to the Flyway locations.
+      PERF_AUDIT: ${PERF_AUDIT:-false}
+      JFR_SETTINGS: ${JFR_SETTINGS:-profile}
+    volumes:
+      - ${PERF_OUT_DIR:-./perf-out/current}:/perf-out
+    # A port range so each replica is reachable from the host (perf-runner samples /perf/node and
+    # /actuator/prometheus per replica, and can send load straight to replicas to rule nginx out).
+    ports:
+      - "18080-18099:8080"
+    <<: *service-limits
     depends_on:
       postgres:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    # No host port mapping - reached only through nginx below. Also required for M6: 10 scaled
-    # replicas can't all map the same host port anyway.
+      toxiproxy:
+        condition: service_started
+
+  # H3 (S19): k replicas whose clock, as the outbox library sees it, runs SKEW ahead of or behind the
+  # database and the other replicas (PERF_CLOCK_SKEW, ledger-service PerfClockSkewConfiguration).
+  # Only with the "skew" profile; perf-runner scales it with --scale ledger-service-skewed=k. Same
+  # image and settings as ledger-service, and the alias "ledger-service" so nginx sends it traffic too.
+  ledger-service-skewed:
+    extends:
+      service: ledger-service
+    profiles: ["skew"]
+    environment:
+      PERF_CLOCK_SKEW: ${SKEW:-}
+    networks:
+      default:
+        aliases:
+          - ledger-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      toxiproxy:
+        condition: service_started
 
   ledger-consumer:
     build: ./ledger-consumer
@@ -96,6 +189,14 @@ services:
       DB_USERNAME: ledger
       DB_PASSWORD: ledger
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CONSUMER_CONCURRENCY: ${CONSUMER_CONCURRENCY:-12}
+      PERF_TRACE_ENABLED: ${PERF_TRACE_ENABLED:-true}
+      PERF_TRACE_SAMPLE_PERCENT: ${PERF_TRACE_SAMPLE_PERCENT:-1}
+      JFR_SETTINGS: ${JFR_SETTINGS:-profile}
+    volumes:
+      - ${PERF_OUT_DIR:-./perf-out/current}:/perf-out
+    cpus: ${CONSUMER_CPUS:-1}
+    mem_limit: ${CONSUMER_MEM:-768m}
     depends_on:
       postgres:
         condition: service_healthy
@@ -103,13 +204,12 @@ services:
         condition: service_completed_successfully
 
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:1.27.2-alpine
     ports:
       - "8080:8080"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    cpus: ${NGINX_CPUS:-0.25}   # peaked at 0.10 (S7, 62 req/s); trimmed to fit the Docker VM
+    mem_limit: 128m
     depends_on:
       - ledger-service
-
-volumes:
-  postgres-data:

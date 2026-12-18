@@ -1,0 +1,11 @@
+id: S8
+name: Crash storm
+proves: "Reaper recovery, C1, C8 and L6 (relay_instance stays bounded)"
+findings: [L6, T2, T7]
+topology:
+  replicas: 10
+  env: { SVC_CPUS: "0.35", PROCESSING_VISIBILITY_TIMEOUT: "30s", HANDLER_TIMEOUT: "8s", REAPER_INTERVAL: "10s" }
+load: { accounts: 10000, rate: 200, durationSec: 600 }
+faults:
+  - { type: kill, at: 60, every: 60, restartAfter: 20, target: processing }
+warmupSec: 30

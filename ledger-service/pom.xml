@@ -5,33 +5,26 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.0</version>
+        <groupId>space.aliwassouf.ledgerdemo</groupId>
+        <artifactId>ledger-demo-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
     </parent>
 
-    <groupId>space.aliwassouf.ledgerdemo</groupId>
     <artifactId>ledger-service</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
     <name>Ledger Service</name>
     <description>Outbox-publishing side of the ledger demo - validates outbox-spring-boot-starter</description>
 
-    <properties>
-        <java.version>21</java.version>
-        <maven.compiler.release>21</maven.compiler.release>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    </properties>
-
     <dependencies>
+        <!-- Version from ${outbox.version} in the parent (B1): the locally installed build by default. -->
         <dependency>
             <groupId>space.aliwassouf</groupId>
             <artifactId>outbox-spring-boot-starter</artifactId>
-            <version>1.0.0</version>
         </dependency>
-        <!-- No explicit Jackson 2 / jackson-datatype-jsr310 needed anymore: the library now ships
-             JacksonOutboxSerializer ported to Jackson 3, matching Boot 4's own default
-             (spring-boot-starter-web -> spring-boot-jackson) - see lib-feedback.md. -->
+        <dependency>
+            <groupId>space.aliwassouf.ledgerdemo</groupId>
+            <artifactId>perf-instrumentation</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -45,10 +38,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
-        <!-- Not plain org.springframework.kafka:spring-kafka - Spring Boot 4 split Kafka
-             autoconfiguration into its own opt-in starter (same pattern as Flyway/Jackson above),
-             so the raw spring-kafka artifact alone doesn't get KafkaAutoConfiguration/KafkaTemplate
-             on the classpath. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <!-- Spring Boot 4 split Kafka autoconfiguration into its own opt-in starter. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-kafka</artifactId>
@@ -76,19 +70,12 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-kafka-test</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
-            <scope>test</scope>
-        </dependency>
     </dependencies>
 
     <build>
+        <!-- B2: the jar is built on the host (where ~/.m2 holds the installed library) and the
+             Dockerfile only copies it. A fixed name keeps the Dockerfile version-free. -->
+        <finalName>app</finalName>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

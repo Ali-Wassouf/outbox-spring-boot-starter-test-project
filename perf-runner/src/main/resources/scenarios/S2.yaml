@@ -1,0 +1,23 @@
+id: S2
+name: Scale-out
+proves: "Scaling efficiency and the bottleneck stage (T10, T11, T12)"
+findings: [T10, T11, T12, L7]
+topology: { replicas: 1 }
+load:
+  accounts: 10000
+  shape: steps
+  maxInFlight: 4000
+  steps:
+    - { rate: 25, seconds: 90 }
+    - { rate: 50, seconds: 90 }
+    - { rate: 100, seconds: 90 }
+    - { rate: 200, seconds: 90 }
+    - { rate: 400, seconds: 90 }
+    - { rate: 600, seconds: 90 }
+warmupSec: 30
+variants:
+  - { name: "replicas=1", replicas: 1 }
+  - { name: "replicas=2", replicas: 2 }
+  - { name: "replicas=5", replicas: 5 }
+  - { name: "replicas=10", replicas: 10, env: { SVC_CPUS: "0.35" } }
+  - { name: "replicas=5 pool=10", replicas: 5, env: { DB_POOL_SIZE: "10" } }

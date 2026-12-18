@@ -1,15 +1,12 @@
--- Copied from outbox-core's own db/migration/outbox/postgresql/V1__create_outbox_event.sql
--- (space.aliwassouf:outbox-core:0.1.0-SNAPSHOT). Owned here directly instead of pointing Flyway at
--- the library's bundled classpath location - see lib-feedback.md for why: the library's own
--- locations mix dialect-specific (H2 vs PostgreSQL) migrations under one classpath root, and its
--- migration version numbers aren't scoped to avoid colliding with a consumer's own. Copying the
--- DDL here (a path the library documents and explicitly supports, see OutboxSchemaMissingException
--- and README.md's "Neither" row) sidesteps both problems entirely.
+-- Copy of outbox-core's DDL (space/aliwassouf/outbox/ddl/postgresql/outbox_event.sql), owned here
+-- because the library never runs migrations itself. OutboxDdlDriftTest compares this file with the
+-- DDL inside the installed outbox-core jar, so the two can't drift apart again (finding T1).
 CREATE TABLE outbox_event (
     id                     UUID PRIMARY KEY,
     sequence_number        BIGINT GENERATED ALWAYS AS IDENTITY,
     aggregate_type         VARCHAR(255) NOT NULL,
     aggregate_id           VARCHAR(255) NOT NULL,
+    aggregate_version      BIGINT NOT NULL,
     event_type             VARCHAR(255) NOT NULL,
     payload                TEXT NOT NULL,
     headers                TEXT,
@@ -21,11 +18,28 @@ CREATE TABLE outbox_event (
     next_retry_at          TIMESTAMP,
     locked_by              VARCHAR(255),
     processing_started_at  TIMESTAMP,
+    is_head                BOOLEAN NOT NULL DEFAULT FALSE,
     partition_key          INT NOT NULL
 );
 
--- Supports the claim query: WHERE status = 'PENDING' [AND next_retry_at ...] ORDER BY created_at, id
-CREATE INDEX idx_outbox_event_claim ON outbox_event (status, next_retry_at, created_at, id);
+-- Supports the claim query: PENDING rows in claim order (created_at, id), so the
+-- unordered claim reads only as many rows as it locks, and the claim's due check
+-- (next_retry_at IS NULL OR next_retry_at <= now) is a filter on that ordered scan.
+CREATE INDEX idx_outbox_event_pending ON outbox_event (created_at, id) WHERE status = 'PENDING';
 
--- Supports consumer-side gap detection/reordering per aggregate_id (see requirements.md 4.2).
-CREATE INDEX idx_outbox_event_aggregate ON outbox_event (aggregate_id, sequence_number);
+-- Supports the ordered claim (ordering=PER_AGGREGATE): each aggregate's head, its lowest
+-- unfinished aggregate_version, is the first entry of the aggregate in this index, so the
+-- claim reads heads only instead of checking every queued version against its predecessors.
+CREATE INDEX idx_outbox_event_unfinished ON outbox_event (aggregate_type, aggregate_id, aggregate_version)
+    WHERE status IN ('PENDING', 'PROCESSING');
+
+-- Head of each aggregate (lowest unfinished version), kept by the relay and the publisher. The
+-- ordered claim with outbox.relay.claim-strategy=head-marker reads this index only.
+CREATE INDEX idx_outbox_event_head ON outbox_event (created_at, id) WHERE status = 'PENDING' AND is_head;
+
+-- Supports the cleanup query: WHERE status = ? AND updated_at < ?
+CREATE INDEX idx_outbox_event_cleanup ON outbox_event (status, updated_at);
+
+-- One row per version of an aggregate; also serves the relay's per-aggregate ordering check
+-- ("is there an unfinished lower version of this aggregate?").
+CREATE UNIQUE INDEX uq_outbox_event_aggregate_version ON outbox_event (aggregate_type, aggregate_id, aggregate_version);

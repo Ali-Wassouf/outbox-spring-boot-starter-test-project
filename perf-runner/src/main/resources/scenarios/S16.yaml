@@ -1,0 +1,7 @@
+id: S16
+name: Release vs fixed
+proves: "The fixes' effect, side by side (optional: not part of 'all')"
+findings: [L1, L2, L6, B1]
+outboxVersions: ["1.0.0", "1.1.0-SNAPSHOT"]
+repeatScenarios: [S1, S7, S8]
+invariants: []

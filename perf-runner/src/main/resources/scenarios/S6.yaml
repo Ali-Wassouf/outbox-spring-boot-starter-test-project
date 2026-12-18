@@ -1,0 +1,14 @@
+id: S6
+name: Slow downstream
+proves: "L2: rows waiting in a batch are not reaped or re-sent (C5, C6)"
+findings: [L2, T14]
+where: [C, E]
+topology:
+  replicas: 5
+  env: { BATCH_SIZE: "50", PROCESSING_VISIBILITY_TIMEOUT: "30s", REAPER_INTERVAL: "5s", HANDLER_TIMEOUT: "8s" }
+load: { accounts: 10000, rate: 100, durationSec: 900 }
+chaos: { latencyMedianMs: 3, latencyP99Ms: 15 }
+faults:
+  - { type: chaos, at: 120, durationSec: 600, settings: { latencyMedianMs: 3, latencyP99Ms: 15, slowdownFactor: 50, slowdownSeconds: 600 } }
+warmupSec: 60
+drainTimeoutSec: 1500

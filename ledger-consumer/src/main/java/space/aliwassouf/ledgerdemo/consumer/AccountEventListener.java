@@ -2,60 +2,69 @@ package space.aliwassouf.ledgerdemo.consumer;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
+/**
+ * Batch listener (finding T11): one database transaction per poll instead of a flush per message,
+ * with {@code concurrency} listener threads (one per topic partition by default). Records are keyed
+ * by account, so one account's records are always handled by one thread, in partition order.
+ */
 @Component
 public class AccountEventListener {
 
-    private static final Logger log = LoggerFactory.getLogger(AccountEventListener.class);
+    static final String OUTBOX_EVENT_ID_HEADER = "outbox_event_id";
+    static final String AGGREGATE_VERSION_HEADER = "aggregate_version";
+    static final String BUSINESS_TX_ID_HEADER = "business_tx_id";
+    static final String SEQUENCE_NUMBER_HEADER = "sequence_number";
 
-    private static final String OUTBOX_EVENT_ID_HEADER = "outbox_event_id";
-    private static final String SEQUENCE_NUMBER_HEADER = "sequence_number";
-
-    private final ReceivedEventRepository repository;
+    private final ReceivedEventStore store;
     private final ObjectMapper objectMapper;
 
-    public AccountEventListener(ReceivedEventRepository repository, ObjectMapper objectMapper) {
-        this.repository = repository;
+    public AccountEventListener(ReceivedEventStore store, ObjectMapper objectMapper) {
+        this.store = store;
         this.objectMapper = objectMapper;
     }
 
-    @KafkaListener(topics = "account-events", groupId = "ledger-consumer")
-    public void onMessage(ConsumerRecord<String, String> record) {
-        UUID outboxEventId = UUID.fromString(requireHeader(record, OUTBOX_EVENT_ID_HEADER));
-        long sequenceNumber = Long.parseLong(requireHeader(record, SEQUENCE_NUMBER_HEADER));
-        AccountTransactionRecordedMessage message =
-                objectMapper.readValue(record.value(), AccountTransactionRecordedMessage.class);
-
-        ReceivedEvent event = new ReceivedEvent(UUID.randomUUID(), outboxEventId, message.accountId(),
-                message.type(), message.amountCents(), message.resultingBalanceCents(), sequenceNumber,
-                message.occurredAt(), Instant.now());
-
-        try {
-            repository.saveAndFlush(event);
-        } catch (DataIntegrityViolationException e) {
-            // outbox_event_id's unique constraint rejected this - Kafka's own at-least-once
-            // redelivery of a message we've already recorded, not a double-dispatch of the
-            // underlying outbox event. Expected occasionally; log and move on rather than crash
-            // the listener or retry indefinitely.
-            log.info("Duplicate delivery of outbox_event_id={} rejected by unique constraint", outboxEventId);
+    @KafkaListener(topics = "account-events", groupId = "ledger-consumer", batch = "true")
+    public void onMessages(List<ConsumerRecord<String, String>> records) {
+        Instant receivedAt = Instant.now();
+        List<ReceivedEventStore.Delivery> deliveries = new ArrayList<>(records.size());
+        for (ConsumerRecord<String, String> record : records) {
+            AccountTransactionRecordedMessage message =
+                    objectMapper.readValue(record.value(), AccountTransactionRecordedMessage.class);
+            String btxHeader = optionalHeader(record, BUSINESS_TX_ID_HEADER);
+            String sequence = optionalHeader(record, SEQUENCE_NUMBER_HEADER);
+            deliveries.add(new ReceivedEventStore.Delivery(
+                    UUID.fromString(requireHeader(record, OUTBOX_EVENT_ID_HEADER)),
+                    btxHeader != null ? UUID.fromString(btxHeader) : message.transactionId(),
+                    message.accountId(),
+                    Long.parseLong(requireHeader(record, AGGREGATE_VERSION_HEADER)),
+                    sequence == null ? null : Long.parseLong(sequence),
+                    message.type(), message.amountCents(), message.resultingBalanceCents(), message.occurredAt(),
+                    record.timestamp() > 0 ? Instant.ofEpochMilli(record.timestamp()) : null,
+                    receivedAt, record.partition(), record.offset()));
         }
+        store.record(deliveries);
     }
 
-    private String requireHeader(ConsumerRecord<String, String> record, String key) {
+    private static String optionalHeader(ConsumerRecord<String, String> record, String key) {
         Header header = record.headers().lastHeader(key);
-        if (header == null) {
+        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
+    }
+
+    private static String requireHeader(ConsumerRecord<String, String> record, String key) {
+        String value = optionalHeader(record, key);
+        if (value == null) {
             throw new IllegalStateException("Missing required Kafka header: " + key);
         }
-        return new String(header.value(), StandardCharsets.UTF_8);
+        return value;
     }
 }

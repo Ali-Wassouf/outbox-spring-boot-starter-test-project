@@ -1,0 +1,14 @@
+id: S14
+name: Soak
+proves: "No leaks over hours; L6 cleanup keeps the tables bounded (C10)"
+findings: [L6]
+topology:
+  replicas: 10
+  env: { SVC_CPUS: "0.35", CLEANUP_ENABLED: "true", CLEANUP_RETENTION_DAYS: "0", CLEANUP_FAILED_RETENTION_DAYS: "0",
+         CLEANUP_INTERVAL: "1m", PROCESSING_VISIBILITY_TIMEOUT: "30s", REAPER_INTERVAL: "10s" }
+load: { accounts: 10000, rate: 150, durationSec: 7200 }
+chaos: { poisonRate: 0.0005 }
+faults:
+  - { type: kill, at: 900, every: 900, restartAfter: 20, target: random }
+warmupSec: 120
+drainTimeoutSec: 900

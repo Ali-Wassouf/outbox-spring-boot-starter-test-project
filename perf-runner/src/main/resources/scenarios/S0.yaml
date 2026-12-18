@@ -1,0 +1,7 @@
+id: S0
+name: Consumer capacity
+proves: "T11: the consumer's own maximum, so later results can be attributed"
+findings: [T11]
+consumerOnly: { messages: 500000, accounts: 10000 }
+drainTimeoutSec: 900
+invariants: []

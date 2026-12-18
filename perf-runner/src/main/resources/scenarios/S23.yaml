@@ -1,0 +1,31 @@
+id: S23
+name: Deep backlog
+# L9 (A6): 200k PENDING versions on 10 accounts (20k deep each) plus 100k on 100k accounts (one
+# each), then 10 replicas start. Under the old claim query most candidates are blocked (not the
+# lowest unfinished version of their aggregate), so each poll scans and sorts far more rows than it
+# returns. The claim query panel shows CLAIM_BATCH p50/p99 against the backlog depth over time,
+# the pg_stat_statements row of the /* outbox_claim */ statement and EXPLAIN (ANALYZE, BUFFERS) of
+# that live statement, captured while the backlog is deep. Audit off: these are throughput numbers.
+# Drain model: once the 100k single-event accounts are gone, only the 10 deep accounts are left,
+# and each has at most one run in flight. A claim takes an account's head plus up to
+# MAX_CLAIMS_PER_AGGREGATE - 1 successors (default 10 in all), so the deep part drains at about
+# 10 accounts x 10 events per (poll interval + run dispatch time), not 10 events per poll interval
+# as with heads only (MAX_CLAIMS_PER_AGGREGATE=1).
+proves: "L9: the claim query stays fast with a deep backlog on few aggregates; drain rate against the model"
+findings: [L9, L7]
+topology: { replicas: 10, env: { SVC_CPUS: "0.35" } }
+preload:
+  groups:
+    - { rows: 200000, accounts: 10 }
+    - { rows: 100000, accounts: 100000 }
+load: { durationSec: 0 }
+claimCaptureAtSec: 20
+warmupSec: 0
+drainTimeoutSec: 7200
+invariants: [C1, C3, C6, C8, C9, C22]
+# Before and after L9's head marker: scan derives each account's head on every claim (reads every
+# unfinished row), head-marker reads the marked heads (about a batch of rows). The preload marks
+# version 1 of every account, as the publisher would have.
+variants:
+  - { name: "claim-strategy=scan", env: { CLAIM_STRATEGY: "scan" } }
+  - { name: "claim-strategy=head-marker", env: { CLAIM_STRATEGY: "head-marker" } }

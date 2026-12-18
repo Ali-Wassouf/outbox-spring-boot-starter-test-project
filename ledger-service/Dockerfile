@@ -1,15 +1,9 @@
-# syntax=docker/dockerfile:1
-FROM maven:3.9-eclipse-temurin-21 AS build
+# Runtime-only image (finding B2): target/app.jar is built on the host by `mvn package`, where the
+# locally installed outbox library is visible. perf-runner checks the jar inside this image against
+# perf-out/build-info.json before every run.
+FROM eclipse-temurin:21.0.5_11-jre-alpine
 WORKDIR /app
-
-# outbox-spring-boot-starter is published to Maven Central (since v1.0.0) - no local .m2 vendoring
-# needed anymore, Maven resolves it like any other dependency.
-COPY pom.xml .
-COPY src ./src
-RUN mvn -q -B -DskipTests package
-
-FROM eclipse-temurin:21-jre-alpine
-WORKDIR /app
-COPY --from=build /app/target/ledger-service-0.1.0-SNAPSHOT.jar app.jar
+COPY target/app.jar app.jar
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENV JFR_SETTINGS=profile
+ENTRYPOINT ["sh", "-c", "mkdir -p /perf-out/jfr && exec java -XX:+UseZGC -XX:MaxRAMPercentage=70 -XX:StartFlightRecording=filename=/perf-out/jfr/$(hostname).jfr,settings=${JFR_SETTINGS},dumponexit=true $JAVA_OPTS -jar app.jar"]

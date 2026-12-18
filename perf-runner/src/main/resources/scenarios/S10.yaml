@@ -1,0 +1,15 @@
+id: S10
+name: Retry ceiling
+proves: "L3: the reaper honours max-retry-duration (C7)"
+findings: [L3]
+topology:
+  replicas: 3
+  env: { MAX_RETRY_DURATION: "2m", RETRY_MAX_ATTEMPTS: "1000", RETRY_INITIAL_INTERVAL: "1s", RETRY_MAX_INTERVAL: "10s",
+         PROCESSING_VISIBILITY_TIMEOUT: "20s", HANDLER_TIMEOUT: "6s", REAPER_INTERVAL: "5s",
+         KAFKA_SEND_TIMEOUT: "4s", KAFKA_DELIVERY_TIMEOUT_MS: "3000" }
+load: { accounts: 5000, rate: 50, durationSec: 360 }
+chaos: { poisonRate: 0.002 }
+faults:
+  - { type: age-rows, at: 60, count: 20 }
+warmupSec: 10
+drainTimeoutSec: 600

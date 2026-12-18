@@ -1,0 +1,11 @@
+id: S1
+name: Baseline
+# The plan's 100 req/s is ~130 events/s (transfers publish two), about 3.5x what one replica can
+# relay with poll 1s / batch 50 (~37/s by the model), so it would be a saturation run. 20 req/s
+# (~26 events/s, ~70% of one replica) keeps S1 a baseline that calibrates the model; S2 saturates.
+proves: "Calibrates the throughput model; the L7 prediction"
+findings: [L7]
+where: [C, E]
+topology: { replicas: 1 }
+load: { accounts: 10000, rate: 20, durationSec: 600 }
+warmupSec: 60

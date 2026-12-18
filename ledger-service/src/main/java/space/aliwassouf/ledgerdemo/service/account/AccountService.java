@@ -2,17 +2,23 @@ package space.aliwassouf.ledgerdemo.service.account;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import space.aliwassouf.ledgerdemo.perf.instrumentation.Trace;
 import space.aliwassouf.outbox.core.publisher.OutboxEventPublisher;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 @Service
 public class AccountService {
 
-    private static final String AGGREGATE_TYPE = "Account";
-    private static final String EVENT_TYPE_TRANSACTION_RECORDED = "AccountTransactionRecorded";
+    public static final String AGGREGATE_TYPE = "Account";
+    public static final String EVENT_TYPE_TRANSACTION_RECORDED = "AccountTransactionRecorded";
+    public static final String BUSINESS_TX_ID_HEADER = "business_tx_id";
 
     private final AccountRepository accountRepository;
     private final AccountTransactionRepository transactionRepository;
@@ -23,6 +29,10 @@ public class AccountService {
         this.accountRepository = accountRepository;
         this.transactionRepository = transactionRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    /** The account after the operation and the business transaction ids it committed. */
+    public record Result(Account account, List<UUID> transactionIds) {
     }
 
     @Transactional
@@ -38,17 +48,17 @@ public class AccountService {
     }
 
     @Transactional
-    public Account deposit(UUID accountId, long amountCents) {
+    public Result deposit(UUID accountId, long amountCents) {
         requirePositive(amountCents);
         Account account = lockAccount(accountId);
         long newBalance = account.getBalanceCents() + amountCents;
         applyBalanceChange(account, newBalance);
-        recordTransaction(account, TransactionType.DEPOSIT, amountCents, newBalance);
-        return account;
+        UUID tx = recordTransaction(account.getId(), TransactionType.DEPOSIT, amountCents, newBalance);
+        return new Result(account, List.of(tx));
     }
 
     @Transactional
-    public Account withdraw(UUID accountId, long amountCents) {
+    public Result withdraw(UUID accountId, long amountCents) {
         requirePositive(amountCents);
         Account account = lockAccount(accountId);
         long newBalance = account.getBalanceCents() - amountCents;
@@ -56,12 +66,12 @@ public class AccountService {
             throw new InsufficientFundsException(accountId, amountCents, account.getBalanceCents());
         }
         applyBalanceChange(account, newBalance);
-        recordTransaction(account, TransactionType.WITHDRAW, amountCents, newBalance);
-        return account;
+        UUID tx = recordTransaction(account.getId(), TransactionType.WITHDRAW, amountCents, newBalance);
+        return new Result(account, List.of(tx));
     }
 
     @Transactional
-    public void transfer(UUID fromAccountId, UUID toAccountId, long amountCents) {
+    public List<UUID> transfer(UUID fromAccountId, UUID toAccountId, long amountCents) {
         requirePositive(amountCents);
         if (fromAccountId.equals(toAccountId)) {
             throw new IllegalArgumentException("Cannot transfer to the same account: " + fromAccountId);
@@ -69,6 +79,8 @@ public class AccountService {
 
         // Lock both accounts in a fixed order (by id) regardless of transfer direction, so two
         // concurrent transfers between the same pair of accounts can never deadlock on row locks.
+        // This also means the outbox's per-aggregate counter lock (L5) is always taken under the
+        // account's own row lock, so the L5 deadlock can't happen through this path (T15).
         boolean fromFirst = fromAccountId.compareTo(toAccountId) < 0;
         UUID firstId = fromFirst ? fromAccountId : toAccountId;
         UUID secondId = fromFirst ? toAccountId : fromAccountId;
@@ -86,8 +98,25 @@ public class AccountService {
         applyBalanceChange(fromAccount, fromNewBalance);
         applyBalanceChange(toAccount, toNewBalance);
 
-        recordTransaction(fromAccount, TransactionType.TRANSFER_OUT, amountCents, fromNewBalance);
-        recordTransaction(toAccount, TransactionType.TRANSFER_IN, amountCents, toNewBalance);
+        UUID out = recordTransaction(fromAccount.getId(), TransactionType.TRANSFER_OUT, amountCents, fromNewBalance);
+        UUID in = recordTransaction(toAccount.getId(), TransactionType.TRANSFER_IN, amountCents, toNewBalance);
+        return List.of(out, in);
+    }
+
+    /**
+     * Perf-only (L5 test, finding T15): publishes one balance-neutral event per account, in the
+     * order given, in one transaction, without taking the account row locks. Two calls with the
+     * same accounts in opposite orders contend only on the outbox's per-aggregate counter rows.
+     */
+    @Transactional
+    public List<UUID> multiPublish(List<UUID> accountIds) {
+        List<UUID> ids = new ArrayList<>();
+        for (UUID accountId : accountIds) {
+            Account account = accountRepository.findById(accountId)
+                    .orElseThrow(() -> new AccountNotFoundException(accountId));
+            ids.add(recordTransaction(account.getId(), TransactionType.NOOP, 0, account.getBalanceCents()));
+        }
+        return ids;
     }
 
     private Account lockAccount(UUID accountId) {
@@ -100,19 +129,30 @@ public class AccountService {
         account.setUpdatedAt(Instant.now());
     }
 
-    private void recordTransaction(Account account, TransactionType type, long amountCents, long resultingBalanceCents) {
+    private UUID recordTransaction(UUID accountId, TransactionType type, long amountCents, long resultingBalanceCents) {
         AccountTransaction transaction = new AccountTransaction(
-                UUID.randomUUID(), account.getId(), type, amountCents, resultingBalanceCents, Instant.now());
+                UUID.randomUUID(), accountId, type, amountCents, resultingBalanceCents, Instant.now());
         transactionRepository.save(transaction);
         publishTransactionRecorded(transaction);
+        return transaction.getId();
     }
 
     private void publishTransactionRecorded(AccountTransaction transaction) {
         AccountTransactionRecordedPayload payload = new AccountTransactionRecordedPayload(
-                transaction.getAccountId(), transaction.getType(), transaction.getAmountCents(),
+                transaction.getId(), transaction.getAccountId(), transaction.getType(), transaction.getAmountCents(),
                 transaction.getResultingBalanceCents(), transaction.getCreatedAt());
-        outboxEventPublisher.publish(AGGREGATE_TYPE, transaction.getAccountId().toString(),
-                EVENT_TYPE_TRANSACTION_RECORDED, payload, Map.of());
+        String accountId = transaction.getAccountId().toString();
+        outboxEventPublisher.publish(AGGREGATE_TYPE, accountId, EVENT_TYPE_TRANSACTION_RECORDED, payload,
+                Map.of(BUSINESS_TX_ID_HEADER, transaction.getId().toString()));
+        if (Trace.sampled(accountId) && TransactionSynchronizationManager.isSynchronizationActive()) {
+            UUID btx = transaction.getId();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    Trace.entry("PUBLISH_COMMITTED").agg(accountId).btx(btx).emit();
+                }
+            });
+        }
     }
 
     private void requirePositive(long amountCents) {
