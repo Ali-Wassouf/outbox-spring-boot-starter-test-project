@@ -112,8 +112,9 @@ services:
       OUTBOX_RELAY_ORDERING: ${ORDERING:-PER_AGGREGATE}
       # Runs: head plus up to n-1 consecutive versions per aggregate per claim (1 = heads only).
       OUTBOX_RELAY_MAX_CLAIMS_PER_AGGREGATE: ${MAX_CLAIMS_PER_AGGREGATE:-10}
-      # L9: scan (default) derives heads on every claim; head-marker reads outbox_event.is_head.
-      OUTBOX_RELAY_CLAIM_STRATEGY: ${CLAIM_STRATEGY:-scan}
+      # L9: head-marker (the library's default from 1.1) reads outbox_event.is_head; scan derives
+      # heads on every claim.
+      OUTBOX_RELAY_CLAIM_STRATEGY: ${CLAIM_STRATEGY:-head-marker}
       OUTBOX_RELAY_HEAD_AUDIT_INTERVAL: ${HEAD_AUDIT_INTERVAL:-5m}
       # Finding T2: always set together; handler-timeout < processing-visibility-timeout.
       OUTBOX_RELAY_PROCESSING_VISIBILITY_TIMEOUT: ${PROCESSING_VISIBILITY_TIMEOUT:-5m}
