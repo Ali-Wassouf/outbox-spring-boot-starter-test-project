@@ -116,6 +116,8 @@ services:
       # heads on every claim.
       OUTBOX_RELAY_CLAIM_STRATEGY: ${CLAIM_STRATEGY:-head-marker}
       OUTBOX_RELAY_HEAD_AUDIT_INTERVAL: ${HEAD_AUDIT_INTERVAL:-5m}
+      # Pause a handler while its destination is down, without counting attempts (library default on).
+      OUTBOX_RELAY_CIRCUIT_BREAKER_ENABLED: ${CIRCUIT_BREAKER:-true}
       # Finding T2: always set together; handler-timeout < processing-visibility-timeout.
       OUTBOX_RELAY_PROCESSING_VISIBILITY_TIMEOUT: ${PROCESSING_VISIBILITY_TIMEOUT:-5m}
       OUTBOX_RELAY_HANDLER_TIMEOUT: ${HANDLER_TIMEOUT:-8s}

@@ -9,6 +9,11 @@ name: Long downstream outage and requeue
 # events are delivered in order, the skipped ones are FAILED for an injected reason (the outage,
 # from the audit). C7 is not checked: rows never attempted during the outage outlive the ceiling by
 # design (the ceiling only applies when an attempt fails).
+#
+# Two variants, before and after the library's circuit breaker (library 9d6bdad). Off: the outage
+# uses up retry budgets, as above (run 20261219-150455: 655 dead-lettered, 157 never requeued in
+# order). On: after 10 failed events in a row a replica pauses the Kafka handler and only probes,
+# without counting attempts, so nothing should dead-letter and the requeue finds nothing to do.
 proves: "L11: after a long outage the FAILED events can be requeued without breaking order; C1 and C3 after recovery"
 findings: [L11]
 audit: true
@@ -21,5 +26,8 @@ faults:
   - { type: cut, proxy: kafka, at: 60, durationSec: 1800 }
   - { type: requeue, at: 1862, orderSafeOnly: true }
 invariants: [C1, C2, C3, C5, C6, C8, C9, C11, C12, C21]
+variants:
+  - { name: "circuit-breaker=off", env: { CIRCUIT_BREAKER: "false" } }
+  - { name: "circuit-breaker=on", env: { CIRCUIT_BREAKER: "true" } }
 warmupSec: 30
 drainTimeoutSec: 1800

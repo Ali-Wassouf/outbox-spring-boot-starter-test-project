@@ -117,9 +117,14 @@ S25:
   duplicates: { kind: absolute, target: "<= 0.001 * deliveries", info: true }
 
 S26:
-  failed_at_restore: { kind: absolute, target: "> 0", why: "events older than max-retry-duration dead-letter during the 30 min outage" }
-  requeued: { kind: absolute, target: "> 0", why: "L11: OutboxAdministration.requeueFailed puts the order-safe FAILED events back" }
-  skipped_out_of_order: { kind: absolute, target: ">= 0", info: true, why: "FAILED events with a later PUBLISHED version stay FAILED (orderSafeOnly)" }
+  # circuit-breaker=off: the outage uses up retry budgets, so events dead-letter and the requeue has work.
+  failed_at_restore: { kind: absolute, target: "> 0", variant: "circuit-breaker=off", why: "events older than max-retry-duration dead-letter during the 30 min outage" }
+  requeued: { kind: absolute, target: "> 0", variant: "circuit-breaker=off", why: "L11: OutboxAdministration.requeueFailed puts the order-safe FAILED events back" }
+  skipped_out_of_order: { kind: absolute, target: ">= 0", info: true, variant: "circuit-breaker=off", why: "FAILED events with a later PUBLISHED version stay FAILED (orderSafeOnly)" }
+  # circuit-breaker=on: the Kafka handler is paused and only probed, so no attempt is used up by the outage.
+  failed_at_restore_paused: { kind: absolute, metric: failed_at_restore, target: "== 0", variant: "circuit-breaker=on", why: "a paused handler's events don't dead-letter during the outage" }
+  skipped_out_of_order_paused: { kind: absolute, metric: skipped_out_of_order, target: "== 0", variant: "circuit-breaker=on", why: "nothing is left that can't be requeued in order" }
+  failed_rows_paused: { kind: absolute, metric: failed_rows, target: "== 0", variant: "circuit-breaker=on", why: "every event is delivered after the outage, none ends FAILED" }
   recovery_drain_sec:
     kind: model
     formula: "backlog_at_restore / max(1, replicas * predicted_replica_rate - committed_rate)"

@@ -40,10 +40,12 @@ import java.util.function.Supplier;
 public final class ComposeScenarioRun {
 
     /** Library defaults the scenario env overrides (they mirror docker-compose.yml). */
-    static final Map<String, String> DEFAULT_ENV = Map.of(
-            "BATCH_SIZE", "50", "POLL_INTERVAL", "1s", "ORDERING", "PER_AGGREGATE", "MAX_CLAIMS_PER_AGGREGATE", "10",
-            "PROCESSING_VISIBILITY_TIMEOUT", "5m", "HANDLER_TIMEOUT", "8s", "REAPER_INTERVAL", "1m",
-            "RETRY_MAX_INTERVAL", "5m", "PERF_TRACE_SAMPLE_PERCENT", "1", "CLAIM_STRATEGY", "head-marker");
+    static final Map<String, String> DEFAULT_ENV = Map.ofEntries(
+            Map.entry("BATCH_SIZE", "50"), Map.entry("POLL_INTERVAL", "1s"), Map.entry("ORDERING", "PER_AGGREGATE"),
+            Map.entry("MAX_CLAIMS_PER_AGGREGATE", "10"), Map.entry("PROCESSING_VISIBILITY_TIMEOUT", "5m"),
+            Map.entry("HANDLER_TIMEOUT", "8s"), Map.entry("REAPER_INTERVAL", "1m"), Map.entry("RETRY_MAX_INTERVAL", "5m"),
+            Map.entry("PERF_TRACE_SAMPLE_PERCENT", "1"), Map.entry("CLAIM_STRATEGY", "head-marker"),
+            Map.entry("CIRCUIT_BREAKER", "true"));
 
     /**
      * C19: release bound = shutdown grace period + poll interval + this margin (s). The clock starts
