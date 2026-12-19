@@ -30,4 +30,16 @@ class ComposeClusterTest {
         assertThat(ComposeCluster.upArgs(scale, "ledger-service", "nginx"))
                 .containsExactly("up", "-d", "--scale", "ledger-service=0", "ledger-service", "nginx");
     }
+
+    @Test
+    void replicasComeFromOneDockerPsRowEachAndNeedAPublishedPort() {
+        String ps = "551d723f28f9\tperflab-ledger-service-1\t0.0.0.0:55012->8080/tcp, [::]:55012->8080/tcp\n"
+                + "e6d9e0d6c570\tperflab-ledger-service-2\t0.0.0.0:55013->8080/tcp\n"
+                + "5dc3f8431ee0\tperflab-ledger-service-3\t\n"   // starting: no port published yet
+                + "\n";
+
+        assertThat(ComposeCluster.parseReplicas(ps)).containsExactly(
+                new ComposeCluster.Replica("551d723f28f9", "perflab-ledger-service-1", 55012),
+                new ComposeCluster.Replica("e6d9e0d6c570", "perflab-ledger-service-2", 55013));
+    }
 }

@@ -144,6 +144,7 @@ public final class ComposeScenarioRun {
         Double overdueBound = retryCeiling(env);
         try (Samplers samplers = new Samplers(cluster, overdueBound)) {
             System.out.printf("  -- starting %d replica(s): %s%n", replicas, env);
+            cluster.streamLogsTo(dir);
             long startMs = System.currentTimeMillis();
             cluster.up(replicas);
             require(cluster.waitReady(replicas, true, Duration.ofMinutes(5), true), "stack did not become ready");
@@ -192,15 +193,20 @@ public final class ComposeScenarioRun {
                     load.shape.equals("steps") ? stepsText(load) : String.valueOf(load.rate), accounts.size(),
                     load.distribution.type);
             faults.start(windowStartMs, windowSec);
-            // A rolling restart keeps the load on until every replica has been stopped once; the cap
-            // is a slow boot per replica (6 min, as killOrStop's readiness wait) plus the restart pause.
+            // A rolling restart keeps the load on until every replica has been stopped once, a scale
+            // sequence until its last count. The cap: per stop, a slow boot (6 min, as killOrStop's
+            // readiness wait) plus the restart pause; per scale step, its readiness wait (3 min), its
+            // stop timeout and its spacing.
             int replicaCount = replicas;
-            double extraSec = sc.faults.stream().filter(FaultInjector::isRolling)
+            double rollingSec = sc.faults.stream().filter(FaultInjector::isRolling)
                     .mapToDouble(f -> replicaCount * (360 + f.restartAfter + f.timeoutSec)).max().orElse(0);
+            double sequenceSec = sc.faults.stream().filter(FaultInjector::isScaleSequence)
+                    .mapToDouble(f -> f.sequence.size() * (180 + f.timeoutSec + f.every)).max().orElse(0);
+            double extraSec = Math.max(rollingSec, sequenceSec);
             List<RequestRecord> requests = windowSec > 0
-                    ? generator.run(load, keys, target, faults::rollingRestartInProgress, extraSec) : List.of();
-            if (faults.rollingRestartInProgress()) {
-                System.out.println("  !! the rolling restart had not finished when the load ended");
+                    ? generator.run(load, keys, target, faults::roundInProgress, extraSec) : List.of();
+            if (faults.roundInProgress()) {
+                System.out.println("  !! a rolling restart or scale sequence had not finished when the load ended");
             }
             long windowEndMs = System.currentTimeMillis();
             faults.restore(replicas);

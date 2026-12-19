@@ -102,6 +102,14 @@ public class ComposeCluster {
                 java.nio.file.Files.writeString(dir.resolve("logs/" + removed.getKey() + "-removed.log"), removed.getValue());
             }
             removedLogs.clear();
+            Map<String, String> states;
+            try {
+                states = containerStates();
+            } catch (IllegalStateException e) {
+                states = null;
+                System.out.println("  !! could not list containers, keeping every streamed log: " + e.getMessage());
+            }
+            keepLogsOfGoneContainers(dir.resolve("logs"), states == null ? Map.of() : states);
             Sh.Result ps = Sh.run(root.toFile(), null, 60, List.of("docker", "ps", "-a", "--filter",
                     "label=com.docker.compose.project=" + PROJECT, "--format", "{{.Names}}"));
             for (String name : ps.out().split("\\R")) {
@@ -245,21 +253,159 @@ public class ComposeCluster {
         return ids;
     }
 
+    /**
+     * The running replicas with a published port, from one {@code docker ps} per service. S25, 19 Dec:
+     * this used to take two {@code docker} calls per replica, and a replica whose call timed out on an
+     * overloaded machine silently dropped out of the list, so a scale step logged running replicas as
+     * removed. Now a failed call is retried, and if it keeps failing this throws: callers keep the list
+     * they had rather than a partial one.
+     */
     public List<Replica> replicas() {
         List<Replica> replicas = new ArrayList<>();
-        for (String id : serviceContainerIds(false)) {
-            Sh.Result port = Sh.run(root.toFile(), null, 30, List.of("docker", "port", id, "8080/tcp"));
-            Sh.Result name = Sh.run(root.toFile(), null, 30, List.of("docker", "inspect", "-f", "{{.Name}}", id));
-            for (String line : port.out().split("\n")) {
-                if (line.startsWith("0.0.0.0:")) {
-                    replicas.add(new Replica(id.substring(0, Math.min(12, id.length())),
-                            name.out().trim().replaceFirst("^/", ""),
-                            Integer.parseInt(line.substring(line.lastIndexOf(':') + 1).trim())));
-                    break;
-                }
+        for (String service : replicaServices()) {
+            String out = dockerPs(List.of("--filter", "status=running", "--filter", "label=com.docker.compose.service=" + service,
+                    "--format", "{{.ID}}\t{{.Names}}\t{{.Ports}}"));
+            replicas.addAll(parseReplicas(out));
+        }
+        return replicas;
+    }
+
+    /** Parses {@code docker ps --format "{{.ID}}\t{{.Names}}\t{{.Ports}}"}; rows without a published 8080 are skipped. */
+    static List<Replica> parseReplicas(String psOutput) {
+        java.util.regex.Pattern hostPort = java.util.regex.Pattern.compile("0\\.0\\.0\\.0:(\\d+)->8080/tcp");
+        List<Replica> replicas = new ArrayList<>();
+        for (String line : psOutput.split("\\R")) {
+            String[] columns = line.split("\t");
+            if (columns.length < 3) {
+                continue;
+            }
+            java.util.regex.Matcher m = hostPort.matcher(columns[2]);
+            if (m.find()) {
+                String id = columns[0].trim();
+                replicas.add(new Replica(id.substring(0, Math.min(12, id.length())), columns[1].trim(),
+                        Integer.parseInt(m.group(1))));
             }
         }
         return replicas;
+    }
+
+    /**
+     * Every container of the project, running or not, as short id to state ({@code running},
+     * {@code exited}, ...). A container that is gone is absent. Throws if Docker doesn't answer.
+     */
+    public Map<String, String> containerStates() {
+        String out = dockerPs(List.of("-a", "--format", "{{.ID}}\t{{.State}}"));
+        Map<String, String> states = new HashMap<>();
+        for (String line : out.split("\\R")) {
+            String[] columns = line.split("\t");
+            if (columns.length == 2) {
+                states.put(columns[0].trim(), columns[1].trim());
+            }
+        }
+        return states;
+    }
+
+    private List<String> replicaServices() {
+        return skewed > 0 ? List.of("ledger-service", SKEWED_SERVICE) : List.of("ledger-service");
+    }
+
+    /** {@code docker ps} on this project's containers, retried twice; throws when it keeps failing. */
+    private String dockerPs(List<String> args) {
+        List<String> command = new ArrayList<>(List.of("docker", "ps",
+                "--filter", "label=com.docker.compose.project=" + PROJECT));
+        command.addAll(args);
+        Sh.Result r = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            r = Sh.run(root.toFile(), null, 30, command);
+            if (r.ok()) {
+                return r.out();
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            sleep(1000);
+        }
+        throw new IllegalStateException("docker ps failed 3 times: " + firstLine(r.err() + r.out()));
+    }
+
+    // ---- logs of containers that go away -------------------------------------------------------
+
+    /** Where {@link #followLogs} streams to; set per repetition. */
+    private volatile java.nio.file.Path logStreamDir;
+    /** Short container id to its {@code docker logs -f} process and the file it writes. */
+    private final Map<String, Map.Entry<Process, java.nio.file.Path>> logStreams = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Containers whose log was kept when the harness removed them itself (stopAndRemove, recreate). */
+    private final java.util.Set<String> removedWithLog = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Streams the logs of every replica seen from now on into {@code dir/logs/stream}, until saveLogs. */
+    public void streamLogsTo(java.nio.file.Path dir) {
+        logStreamDir = dir.resolve("logs").resolve("stream");
+    }
+
+    /**
+     * Starts {@code docker logs -f} for each of {@code replicas} not yet followed, so a replica that
+     * disappears during the run (Compose scaling down, a crash and removal) still leaves its log.
+     * S25, 19 Dec: two replicas vanished mid-run and their logs were lost.
+     */
+    public void followLogs(List<Replica> replicas) {
+        java.nio.file.Path dir = logStreamDir;
+        if (dir == null) {
+            return;
+        }
+        for (Replica r : replicas) {
+            logStreams.computeIfAbsent(r.containerId(), id -> {
+                try {
+                    java.nio.file.Files.createDirectories(dir);
+                    java.nio.file.Path file = dir.resolve(r.name() + "-" + id + ".log");
+                    Process p = new ProcessBuilder("docker", "logs", "-f", "--timestamps", id)
+                            .directory(root.toFile()).redirectErrorStream(true)
+                            .redirectOutput(file.toFile()).start();
+                    return Map.entry(p, file);
+                } catch (java.io.IOException e) {
+                    System.out.println("  !! could not follow the log of " + r.name() + ": " + e);
+                    return null;
+                }
+            });
+        }
+    }
+
+    /**
+     * Stops the log streams. A stream whose container is gone, and whose log the harness didn't keep
+     * itself, becomes {@code logs/<name>-<id>-gone.log}; the rest are deleted (saveLogs writes the
+     * full log of every container that still exists).
+     */
+    private void keepLogsOfGoneContainers(java.nio.file.Path logs, Map<String, String> states) throws java.io.IOException {
+        for (Map.Entry<String, Map.Entry<Process, java.nio.file.Path>> e : logStreams.entrySet()) {
+            Process p = e.getValue().getKey();
+            p.destroy();
+            try {
+                p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            java.nio.file.Path file = e.getValue().getValue();
+            if (!states.containsKey(e.getKey()) && !removedWithLog.contains(e.getKey())) {
+                String name = file.getFileName().toString().replaceFirst("\\.log$", "");
+                java.nio.file.Files.move(file, logs.resolve(name + "-gone.log"),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                System.out.println("  -- kept the log of " + name + ", which was removed during the run");
+            } else {
+                java.nio.file.Files.deleteIfExists(file);
+            }
+        }
+        logStreams.clear();
+        removedWithLog.clear();
+        java.nio.file.Path streamDir = logStreamDir;
+        if (streamDir != null) {
+            try (var left = java.nio.file.Files.list(streamDir)) {
+                if (left.findAny().isEmpty()) {
+                    java.nio.file.Files.deleteIfExists(streamDir);
+                }
+            } catch (java.nio.file.NoSuchFileException ignored) {
+                // nothing was streamed
+            }
+        }
+        logStreamDir = null;
     }
 
     public void kill(String containerId) {
@@ -302,6 +448,7 @@ public class ComposeCluster {
             // keep the log: saveLogs only sees containers that still exist
             Sh.Result log = Sh.run(root.toFile(), null, 120, List.of("docker", "logs", "--timestamps", r.containerId()));
             removedLogs.put(r.name(), log.out() + log.err());
+            removedWithLog.add(r.containerId());
             Sh.run(root.toFile(), null, 60, List.of("docker", "rm", "-f", r.containerId()));
         }
         return sentAt;
@@ -349,11 +496,21 @@ public class ComposeCluster {
         long deadline = System.nanoTime() + timeout.toNanos();
         String lastState = "never checked";
         while (System.nanoTime() < deadline) {
+            if (Thread.currentThread().isInterrupted()) {
+                // restore() stopping the faults: don't spin until the deadline (sleep returns at once)
+                lastState = "interrupted";
+                break;
+            }
             boolean consumerOk = !needConsumer
                     || Http.getText("http://localhost:8081/actuator/health", Duration.ofSeconds(2)) != null;
             int ready = 0;
             List<String> silent = new ArrayList<>();
-            List<Replica> found = replicas > 0 ? replicas() : List.of();
+            List<Replica> found;
+            try {
+                found = replicas > 0 ? replicas() : List.of();
+            } catch (IllegalStateException e) {
+                found = List.of(); // Docker didn't answer: not ready this round
+            }
             for (Replica r : found) {
                 if (Http.getJson(r.url() + "/perf/node", Duration.ofSeconds(2)) != null) {
                     ready++;
@@ -387,7 +544,8 @@ public class ComposeCluster {
         if (recreated > 0) {
             lastState += "; " + recreated + " replica(s) recreated for an unreachable port";
         }
-        System.out.println("  !! not ready after " + timeout.toMinutes() + " min: " + lastState);
+        System.out.println("  !! not ready" + (lastState.equals("interrupted") ? "" : " after " + timeout.toMinutes() + " min")
+                + ": " + lastState);
         return false;
     }
 
@@ -401,6 +559,7 @@ public class ComposeCluster {
     private void recreate(Replica r, int replicas) {
         Sh.Result log = Sh.run(root.toFile(), null, 120, List.of("docker", "logs", "--timestamps", r.containerId()));
         removedLogs.put(r.name(), log.out() + log.err());
+        removedWithLog.add(r.containerId());
         Sh.run(root.toFile(), null, 60, List.of("docker", "rm", "-f", r.containerId()));
         List<String> args = new ArrayList<>(List.of("up", "-d", "--no-recreate"));
         args.addAll(scaleArgs(replicas));

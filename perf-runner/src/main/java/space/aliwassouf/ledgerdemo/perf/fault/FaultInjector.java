@@ -57,8 +57,11 @@ public class FaultInjector implements AutoCloseable {
     private double windowSec;
     private int stopCursor;
     private int scaleCursor;
-    /** Rolling restarts still going: the load window stays open until each has stopped every replica once. */
-    private final java.util.concurrent.atomic.AtomicInteger rollingInProgress = new java.util.concurrent.atomic.AtomicInteger();
+    /**
+     * Rounds still going: rolling restarts (every replica stopped once) and scale sequences (every
+     * count reached). The load window stays open until each round has finished.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger roundsInProgress = new java.util.concurrent.atomic.AtomicInteger();
 
     public FaultInjector(ComposeCluster cluster, Samplers samplers, Scenario scenario) {
         this.cluster = cluster;
@@ -72,21 +75,55 @@ public class FaultInjector implements AutoCloseable {
         this.windowSec = windowSec;
         for (Scenario.Fault fault : scenario.faults) {
             if (isRolling(fault)) {
-                rollingInProgress.incrementAndGet();
+                roundsInProgress.incrementAndGet();
                 executor.submit(() -> runRolling(fault));
+            } else if (isScaleSequence(fault)) {
+                roundsInProgress.incrementAndGet();
+                executor.submit(() -> runScaleSequence(fault));
             } else {
                 executor.submit(() -> runFault(fault));
             }
         }
     }
 
-    /** True while a rolling restart hasn't yet stopped every replica once. */
-    public boolean rollingRestartInProgress() {
-        return rollingInProgress.get() > 0;
+    /** True while a rolling restart hasn't stopped every replica once, or a scale sequence hasn't ended. */
+    public boolean roundInProgress() {
+        return roundsInProgress.get() > 0;
     }
 
     public static boolean isRolling(Scenario.Fault f) {
         return "stop".equals(f.type) && f.rolling;
+    }
+
+    public static boolean isScaleSequence(Scenario.Fault f) {
+        return "scale".equals(f.type) && f.sequence != null && !f.sequence.isEmpty();
+    }
+
+    /**
+     * Every count of the sequence, {@code every} apart from {@code at}, or later when a step was slow
+     * (each waits for new replicas to answer). Not cut short by the load window, which stays open until
+     * the last step: S25 smoke, 19 Dec, reached only 2 of its 16 counts before the window closed, so it
+     * never scaled down.
+     */
+    private void runScaleSequence(Scenario.Fault f) {
+        try {
+            double t = f.at;
+            for (int i = 0; i < f.sequence.size() && running; i++) {
+                sleepUntil(windowStartMs + (long) (t * 1000));
+                if (!running) {
+                    return;
+                }
+                try {
+                    fire(f);
+                } catch (Exception e) {
+                    record(f.type, "error", e.toString(), 0);
+                }
+                double done = (System.currentTimeMillis() - windowStartMs) / 1000.0;
+                t = Math.max(t + f.every, done + Math.min(f.every, 5));
+            }
+        } finally {
+            roundsInProgress.decrementAndGet();
+        }
     }
 
     /**
@@ -94,7 +131,7 @@ public class FaultInjector implements AutoCloseable {
      * when the previous one serves again (killOrStop waits for that). The first stop is at {@code at};
      * the next ones follow {@code every} apart, or later if a replica was slow to come back. The round
      * isn't cut short by the load window: the window stays open until it ends (see
-     * {@link #rollingRestartInProgress()}), so a slow machine still gets every stop it asked for.
+     * {@link #roundInProgress()}), so a slow machine still gets every stop it asked for.
      */
     private void runRolling(Scenario.Fault f) {
         try {
@@ -116,7 +153,7 @@ public class FaultInjector implements AutoCloseable {
                 t = Math.max(t + f.every, done + Math.min(f.every, 5));
             }
         } finally {
-            rollingInProgress.decrementAndGet();
+            roundsInProgress.decrementAndGet();
         }
     }
 
@@ -216,27 +253,46 @@ public class FaultInjector implements AutoCloseable {
         if (scaleCursor >= f.sequence.size()) {
             return;
         }
-        int n = f.sequence.get(scaleCursor++);
+        scaleTo(f.sequence.get(scaleCursor++), f.timeoutSec, "");
+    }
+
+    /**
+     * Scales ledger-service to {@code n}. A scale-down stops the highest-numbered replicas gracefully,
+     * keeping their logs, and logs their instance ids for C19. What counts as removed is read from
+     * Docker's container states, not from the replica list: a replica that's slow to answer must not
+     * pass for a removed one (S25, 19 Dec). A replica that stops during a scale-up is logged as
+     * {@code lost}, not {@code removed}, since nobody stopped it gracefully.
+     */
+    private void scaleTo(int n, int timeoutSec, String note) {
         samplers.refreshReplicas();
         List<ComposeCluster.Replica> before = new ArrayList<>(samplers.replicas());
         Map<String, String> instances = new LinkedHashMap<>(samplers.instanceByContainer);
-        long id = record("scale", "ledger-service", before.size() + " -> " + n + " replicas", 1);
+        long id = record("scale", "ledger-service", before.size() + " -> " + n + " replicas" + note, 1);
         annotate(id, "from", before.size());
         annotate(id, "to", n);
         Map<String, Long> stoppedAt = Map.of();
         if (n < before.size() && !cluster.hasSkewedReplicas()) {
-            stoppedAt = cluster.stopAndRemove(ComposeCluster.scaleDownVictims(before, n), f.timeoutSec);
+            stoppedAt = cluster.stopAndRemove(ComposeCluster.scaleDownVictims(before, n), timeoutSec);
         } else {
-            cluster.scale(n, f.timeoutSec);
+            cluster.scale(n, timeoutSec);
         }
         if (n > before.size()) {
             cluster.waitReady(n, false, Duration.ofMinutes(3));
         }
         samplers.refreshReplicas();
-        List<String> after = samplers.replicas().stream().map(ComposeCluster.Replica::containerId).toList();
+        Map<String, String> states;
+        try {
+            states = cluster.containerStates();
+        } catch (IllegalStateException e) {
+            annotate(id, "removedUnknown", e.getMessage());
+            System.out.println("    !! could not tell which replicas this scale step removed: " + e.getMessage());
+            end(id);
+            return;
+        }
         List<Map<String, Object>> removed = new ArrayList<>();
+        List<Map<String, Object>> lost = new ArrayList<>();
         for (ComposeCluster.Replica r : before) {
-            if (!after.contains(r.containerId())) {
+            if (!"running".equals(states.get(r.containerId()))) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("name", r.name());
                 m.put("container", r.containerId());
@@ -245,10 +301,19 @@ public class FaultInjector implements AutoCloseable {
                 if (sentAt != null) {
                     m.put("t", sentAt); // when this container's SIGTERM was sent
                 }
-                removed.add(m);
+                if (n < before.size()) {
+                    removed.add(m);
+                } else {
+                    m.put("state", states.getOrDefault(r.containerId(), "gone"));
+                    lost.add(m);
+                }
             }
         }
         annotate(id, "removed", removed);
+        if (!lost.isEmpty()) {
+            annotate(id, "lost", lost);
+            System.out.println("    !! replica(s) stopped during a scale-up: " + lost);
+        }
         if (n > before.size()) {
             applyChaos(scenario.chaos);
         }
@@ -347,11 +412,25 @@ public class FaultInjector implements AutoCloseable {
         running = false;
         executor.shutdownNow();
         try {
-            executor.awaitTermination(60, TimeUnit.SECONDS);
+            // A step in progress finishes first (an interrupted readiness wait returns at once), so
+            // the replica count below isn't changed under it. S25, 19 Dec: a scale step was still
+            // waiting when this went on after 60 s and scaled down to 2, unlogged.
+            if (!executor.awaitTermination(5, TimeUnit.MINUTES)) {
+                System.out.println("  !! a fault was still running 5 min after the window ended");
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
         Toxiproxy.reset();
+        try {
+            samplers.refreshReplicas();
+            if (samplers.replicas().size() > replicas && !cluster.hasSkewedReplicas()) {
+                // Back to the scenario's topology: a graceful, logged scale-down, judged by C19 like any other.
+                scaleTo(replicas, 30, " (restoring the topology after the window)");
+            }
+        } catch (RuntimeException e) {
+            System.out.println("  !! could not scale back down gracefully: " + e.getMessage());
+        }
         cluster.ensureReplicas(replicas);
         cluster.waitReady(replicas, true, Duration.ofMinutes(3));
         samplers.refreshReplicas();

@@ -6,7 +6,9 @@ name: Scale up and down
 proves: "L10 under scaling: partitions hand over cleanly (C8), claims stay exclusive (C12), removed replicas release their rows (C19)"
 findings: [L10]
 audit: true
-topology: { replicas: 2, env: { SVC_CPUS: "0.35", SHUTDOWN_GRACE_PERIOD: "5s" } }
+# 0.75 CPU per replica, as S7: at 0.35 (run 20261219-144748) the replicas were starved (host CPU p90
+# 100%, delivery 25 of 49 events/s), so the run measured starvation, not scaling.
+topology: { replicas: 2, env: { SVC_CPUS: "0.75", SHUTDOWN_GRACE_PERIOD: "5s" } }
 load: { accounts: 10000, rate: 150, durationSec: 1080 }
 chaos: { latencyMedianMs: 5, latencyP99Ms: 40 }
 faults:

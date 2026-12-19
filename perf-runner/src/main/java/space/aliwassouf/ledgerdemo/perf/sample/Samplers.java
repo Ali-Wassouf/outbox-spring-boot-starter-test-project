@@ -66,8 +66,8 @@ public class Samplers implements AutoCloseable {
         threads.add(loop("host", 1000, this::sampleHost));
         threads.add(loop("docker", 0, this::sampleDocker));
         if (withReplicas) {
-            threads.add(loop("replicas", 5000, () -> replicas = cluster.replicas()));
-            replicas = cluster.replicas();
+            threads.add(loop("replicas", 5000, this::refreshReplicas)); // a failed list keeps the previous one
+            refreshReplicas();
             threads.add(loop("nodes", 500, this::sampleNodes));
             threads.add(loop("prom", 2000, this::sampleProm));
         }
@@ -77,8 +77,17 @@ public class Samplers implements AutoCloseable {
         return replicas;
     }
 
+    /**
+     * Reads the replica list again, and follows the log of any new replica. If Docker doesn't answer,
+     * keeps the list it had: a partial list made scale steps log running replicas as removed (S25, 19 Dec).
+     */
     public void refreshReplicas() {
-        replicas = cluster.replicas();
+        try {
+            replicas = cluster.replicas();
+        } catch (IllegalStateException e) {
+            System.out.println("    !! could not list the replicas, keeping the previous list: " + e.getMessage());
+        }
+        cluster.followLogs(replicas);
     }
 
     private Thread loop(String name, long periodMs, ThrowingRunnable task) {
