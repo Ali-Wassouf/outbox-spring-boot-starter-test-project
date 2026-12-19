@@ -211,9 +211,43 @@ public class Samplers implements AutoCloseable {
     private static final Pattern METRIC = Pattern.compile("^([a-zA-Z_:][a-zA-Z0-9_:]*)(\\{[^}]*})?\\s+([-0-9.eE+NaInf]+)");
     private static final List<String> WANTED = List.of("outbox_events_published_total", "outbox_events_dispatch_failures_total",
             "outbox_dispatch_latency_seconds_sum", "outbox_dispatch_latency_seconds_count", "outbox_events_pending",
-            "hikaricp_connections_pending", "hikaricp_connections_active", "hikaricp_connections_acquire_seconds_sum",
+            "hikaricp_connections_pending", "hikaricp_connections_active", "hikaricp_connections_max",
+            "hikaricp_connections_acquire_seconds_sum",
             "hikaricp_connections_acquire_seconds_count", "process_cpu_usage", "jvm_gc_pause_seconds_sum",
             "kafka_producer_request_latency_avg", "spring_kafka_listener_seconds_sum", "spring_kafka_listener_seconds_count");
+
+    /** The outbox library's own connection pool, when it has one (Hikari pool name "outbox"). */
+    public static final String OUTBOX_POOL = "outbox";
+    private static final Pattern POOL_LABEL = Pattern.compile("[{,]pool=\"([^\"]*)\"");
+
+    /**
+     * Adds one exposition line to a sample, summing series that differ only in labels, except that
+     * the outbox pool's {@code hikaricp_connections_*} series are kept apart as {@code outbox_pool_*}
+     * (e.g. {@code outbox_pool_pending}), so the application pool's numbers stay its own.
+     */
+    static void addPromLine(Map<String, Object> sample, String line) {
+        if (line.startsWith("#")) {
+            return;
+        }
+        Matcher m = METRIC.matcher(line);
+        if (!m.find() || !WANTED.contains(m.group(1))) {
+            return;
+        }
+        double v;
+        try {
+            v = Double.parseDouble(m.group(3));
+        } catch (NumberFormatException e) {
+            return;
+        }
+        String key = m.group(1);
+        if (key.startsWith("hikaricp_connections") && m.group(2) != null) {
+            Matcher pool = POOL_LABEL.matcher(m.group(2));
+            if (pool.find() && pool.group(1).equals(OUTBOX_POOL)) {
+                key = "outbox_pool" + key.substring("hikaricp_connections".length());
+            }
+        }
+        sample.merge(key, v, (a, b) -> ((Double) a) + ((Double) b));
+    }
 
     private void sampleProm() {
         List<String[]> targets = new ArrayList<>();
@@ -230,19 +264,7 @@ public class Samplers implements AutoCloseable {
             s.put("t", System.currentTimeMillis());
             s.put("container", target[0]);
             for (String line : text.split("\n")) {
-                if (line.startsWith("#")) {
-                    continue;
-                }
-                Matcher m = METRIC.matcher(line);
-                if (m.find() && WANTED.contains(m.group(1))) {
-                    double v;
-                    try {
-                        v = Double.parseDouble(m.group(3));
-                    } catch (NumberFormatException e) {
-                        continue;
-                    }
-                    s.merge(m.group(1), v, (a, b) -> ((Double) a) + ((Double) b));
-                }
+                addPromLine(s, line);
             }
             prom.add(s);
         }

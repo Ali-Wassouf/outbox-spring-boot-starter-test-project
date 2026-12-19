@@ -6,9 +6,11 @@ spring:
     username: ${DB_USERNAME:ledger}
     password: ${DB_PASSWORD:ledger}
     hikari:
-      # Shared by HTTP requests (which hold account row locks), the relay's claim and completion
-      # transactions, the reaper, the heartbeat and health checks (finding T10). perf-runner
-      # reports Hikari waits per replica; S2 repeats with DB_POOL_SIZE=10 to see whether it matters.
+      # HTTP requests (which hold account row locks) and publishing. From outbox 1.1 the relay, the
+      # reaper, the heartbeat and health checks use the library's own pool "outbox"
+      # (outbox.connection-pool.*); before 1.1, or with outbox.connection-pool.mode=shared, they share
+      # this one (finding T10). perf-runner reports both pools' waits per replica; S2 repeats with
+      # DB_POOL_SIZE=10 to see whether it matters.
       maximum-pool-size: ${DB_POOL_SIZE:5}
   jpa:
     hibernate:

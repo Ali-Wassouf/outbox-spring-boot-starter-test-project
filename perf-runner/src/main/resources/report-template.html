@@ -458,6 +458,8 @@ function bottleneckMeaning(b) {
   if (st.startsWith('relay')) return 'The relay\'s poll cycle is the limit, as the throughput model predicts. More replicas, a bigger batch or a shorter poll interval raise it.';
   if (st.includes('CPU')) return `${st} is the limit: the replicas need more CPU (or more replicas) before the relay itself is the limit.`;
   if (st.includes('consumer')) return 'The consumer is the limit: end-to-end latency is consumer-bound, not outbox-bound.';
+  if (st.startsWith('outbox pool')) return 'The outbox\'s own connection pool is the limit: its threads wait for connections. Raise outbox.connection-pool.maximum-pool-size, or check what holds them.';
+  if (st.startsWith('application pool')) return `${st} is the limit: application requests wait for connections. With the outbox's own pool the relay doesn't wait with them.`;
   if (st.toLowerCase().includes('postgres') || st.toLowerCase().includes('hikari')) return `${st} is the limit: the database side, not the relay, caps throughput.`;
   return `${st} is the stage closest to its limit.`;
 }
@@ -687,8 +689,16 @@ function chartsFor(rep) {
     if (ts.length) out.push(stripChart('Partition ownership timeline', rep.partitions, Math.min(...ts), Math.max(...ts)));
   }
   if (rep.hikari && Object.keys(rep.hikari).length) {
-    out.push(lineChart({ title: 'Hikari pool: threads waiting for a connection', sub: 'per replica (T10)', xunit: 's', bands,
+    out.push(lineChart({ title: 'Application pool: threads waiting for a connection', sub: 'per replica, Hikari, scraped every 2 s (T10)', xunit: 's', bands,
       series: Object.entries(rep.hikari).map(([n, p]) => ({ name: n.replace(/^perflab-/, ''), points: p.map(x => [x[0], x[1]]), width: 1 })) }));
+  }
+  if (rep.outboxPool && Object.keys(rep.outboxPool).length) {
+    out.push(lineChart({ title: 'Outbox pool: threads waiting for a connection', sub: 'per replica, the library\'s own Hikari pool "outbox" (dashed: connections in use)', xunit: 's', bands,
+      series: Object.entries(rep.outboxPool).flatMap(([n, p]) => {
+        const name = n.replace(/^perflab-/, '');
+        return [{ name: name + ' waiting', points: p.map(x => [x[0], x[1]]), width: 1 },
+          { name: name + ' in use', points: p.map(x => [x[0], x[2]]), width: 1, dash: true }];
+      }) }));
   }
   if (rep.db && rep.db.length) {
     out.push(lineChart({ title: 'Database: commits/s, lock waits, deadlocks', xunit: 's', bands,

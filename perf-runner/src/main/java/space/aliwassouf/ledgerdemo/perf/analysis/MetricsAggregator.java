@@ -53,6 +53,70 @@ public final class MetricsAggregator {
     private final Map<String, Object> metrics = new LinkedHashMap<>();
     private final Map<String, Object> out = new LinkedHashMap<>();
 
+    /** The application's Hikari pool in the Prometheus samples. */
+    static final String APP_POOL = "hikaricp_connections";
+    /** The outbox library's own pool "outbox", kept apart by {@code Samplers.addPromLine}. */
+    static final String OUTBOX_POOL = "outbox_pool";
+
+    /**
+     * One connection pool per ledger-service replica, from the Prometheus samples
+     * ({@code <prefix>_pending}, {@code _active}, {@code _max}). Prometheus, not /perf/node,
+     * because the scrape needs no application connection: /perf/node queries the database on the
+     * application's pool, so while that pool is exhausted it misses its timeout, and the pool chart
+     * had gaps exactly when the pool mattered. The consumer's scrape is left out.
+     *
+     * @param prefix {@link #APP_POOL} or {@link #OUTBOX_POOL}
+     * @return {@code series}: replica name to [t s, waiting, active, max]; {@code summary}: replica
+     *         name to its waiting share and peaks; {@code worstWaitingShare}. The outbox pool is empty
+     *         when the library has no pool of its own (shared mode, or a version before 1.1).
+     */
+    static Map<String, Object> pool(List<Map<String, Object>> promSamples, List<Map<String, Object>> nodeSamples,
+            long windowStartMs, String prefix) {
+        Map<String, String> names = new HashMap<>();
+        for (Map<String, Object> n : nodeSamples) {
+            if (n.get("container") != null && n.get("name") != null) {
+                names.put(String.valueOf(n.get("container")), String.valueOf(n.get("name")));
+            }
+        }
+        Map<String, List<double[]>> series = new LinkedHashMap<>();
+        for (Map<String, Object> s : promSamples) {
+            String container = String.valueOf(s.get("container"));
+            if (container.equals("consumer") || !(s.get(prefix + "_pending") instanceof Number waiting)) {
+                continue;
+            }
+            double t = (((Number) s.get("t")).longValue() - windowStartMs) / 1000.0;
+            series.computeIfAbsent(names.getOrDefault(container, container), k -> new ArrayList<>()).add(new double[]{t,
+                    waiting.doubleValue(),
+                    s.get(prefix + "_active") instanceof Number a ? a.doubleValue() : 0,
+                    s.get(prefix + "_max") instanceof Number m ? m.doubleValue() : 0});
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        double worst = 0;
+        for (Map.Entry<String, List<double[]>> e : series.entrySet()) {
+            int waitingSamples = 0;
+            double maxWaiting = 0;
+            double maxActive = 0;
+            double size = 0;
+            for (double[] p : e.getValue()) {
+                if (p[1] > 0) {
+                    waitingSamples++;
+                }
+                maxWaiting = Math.max(maxWaiting, p[1]);
+                maxActive = Math.max(maxActive, p[2]);
+                size = Math.max(size, p[3]);
+            }
+            double share = (double) waitingSamples / e.getValue().size();
+            worst = Math.max(worst, share);
+            summary.put(e.getKey(), Map.of("waitingShare", Stats.round(share, 3), "maxWaiting", maxWaiting,
+                    "maxActive", maxActive, "size", size));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("series", series);
+        out.put("summary", summary);
+        out.put("worstWaitingShare", worst);
+        return out;
+    }
+
     public MetricsAggregator(Input input) {
         this.in = input;
     }
@@ -677,35 +741,24 @@ public final class MetricsAggregator {
         out.put("cpuSeries", cpuSeries);
         out.put("vmCpu", vm);
 
-        // Hikari waits per replica
-        Map<String, List<double[]>> hikari = new LinkedHashMap<>();
-        Map<String, Object> hikariSummary = new LinkedHashMap<>();
-        Map<String, int[]> waitingCounts = new HashMap<>();
+        // Connection pools per replica, both from the Prometheus scrape (see pool())
+        Map<String, Object> appPool = pool(in.promSamples, in.nodeSamples, in.windowStartMs, APP_POOL);
+        Map<String, Object> outboxPool = pool(in.promSamples, in.nodeSamples, in.windowStartMs, OUTBOX_POOL);
+        double hikariWorst = ((Number) appPool.get("worstWaitingShare")).doubleValue();
+        double outboxPoolWorst = ((Number) outboxPool.get("worstWaitingShare")).doubleValue();
+        out.put("hikari", appPool.get("series"));
+        out.put("hikariSummary", appPool.get("summary"));
+        out.put("outboxPool", outboxPool.get("series"));
+        out.put("outboxPoolSummary", outboxPool.get("summary"));
+
         Map<String, List<double[]>> partitions = new LinkedHashMap<>();
         for (Map<String, Object> s : in.nodeSamples) {
             String name = String.valueOf(s.get("name"));
             double t = (((Number) s.get("t")).longValue() - in.windowStartMs) / 1000.0;
-            if (s.get("hikariWaiting") instanceof Number w) {
-                hikari.computeIfAbsent(name, k -> new ArrayList<>()).add(new double[]{t, w.doubleValue(),
-                        s.get("hikariActive") instanceof Number a ? a.doubleValue() : 0});
-                int[] c = waitingCounts.computeIfAbsent(name, k -> new int[2]);
-                c[0]++;
-                if (w.intValue() > 0) {
-                    c[1]++;
-                }
-            }
             double start = s.get("partitionStart") instanceof Number a ? a.doubleValue() : -1;
             double end = s.get("partitionEnd") instanceof Number b ? b.doubleValue() : -1;
             partitions.computeIfAbsent(name, k -> new ArrayList<>()).add(new double[]{t, Boolean.TRUE.equals(s.get("down")) ? -2 : start, end});
         }
-        double hikariWorst = 0;
-        for (Map.Entry<String, int[]> e : waitingCounts.entrySet()) {
-            double share = e.getValue()[0] == 0 ? 0 : (double) e.getValue()[1] / e.getValue()[0];
-            hikariWorst = Math.max(hikariWorst, share);
-            hikariSummary.put(e.getKey(), Map.of("waitingShare", Stats.round(share, 3)));
-        }
-        out.put("hikari", hikari);
-        out.put("hikariSummary", hikariSummary);
         out.put("partitions", partitions);
 
         // Per-replica throughput and relay busy share from Prometheus counters
@@ -801,7 +854,11 @@ public final class MetricsAggregator {
                 + metrics.get("schedule_lag_p99_ms") + " ms");
         addStage(stagesUtil, "nginx", utilByGroup.getOrDefault("nginx", 0.0), "CPU share of its limit");
         addStage(stagesUtil, "ledger-service CPU", utilByGroup.getOrDefault("ledger-service", 0.0), "busiest replica, CPU share of its limit");
-        addStage(stagesUtil, "Hikari pool", hikariWorst, "share of samples with threads waiting for a connection (worst replica)");
+        addStage(stagesUtil, "application pool (Hikari)", hikariWorst, "share of samples with threads waiting for a connection (worst replica)");
+        if (!((Map<?, ?>) outboxPool.get("series")).isEmpty()) {
+            addStage(stagesUtil, "outbox pool (Hikari)", outboxPoolWorst,
+                    "share of samples with outbox threads waiting for a connection (worst replica)");
+        }
         addStage(stagesUtil, "postgres", utilByGroup.getOrDefault("postgres", 0.0), "CPU share of its limit");
         addStage(stagesUtil, "relay poll cycle", Double.isNaN(relayUtil) ? (busyWorst) : relayUtil,
                 Double.isNaN(relayUtil) ? "handler busy share (no saturated period)"
