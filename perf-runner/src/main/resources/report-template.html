@@ -255,7 +255,7 @@ function sentence(s, v) {
   if (num(m.requests_not_delivered) === 0 || (c.verdict === 'PASS' && !c.failed.length)) {
     parts.push(delivered != null ? `all ${fmt(delivered)} events delivered` : 'every event delivered');
   } else if (num(m.requests_not_delivered) > 0) {
-    parts.push(`<b>${fmt(m.requests_not_delivered)} committed requests never reached the consumer</b>`);
+    parts.push(`<b>${fmt(m.requests_not_delivered)} committed ${requestsWord(num(m.requests_not_delivered))} had an event that never reached the consumer</b>`);
   }
   parts.push(num(m.duplicates) ? `${fmt(m.duplicates)} delivered twice` : 'none twice');
   if (num(m.wasted_attempts)) parts.push(`<b>${fmt(m.wasted_attempts)} attempts wasted</b>`);
@@ -374,13 +374,23 @@ function mainCharts(rep, bands) {
   return out.join('');
 }
 
-/** Committed but never delivered: lost, unless C1 holds (then they were dead-lettered for an injected reason). */
+/**
+ * Committed requests with an event never delivered: lost, unless C1 holds (then dead-lettered for an
+ * injected reason). This counts requests, not events: a transfer writes two events, so S26's 59
+ * FAILED events were 55 requests. The event count (failed_rows) goes alongside when there is one.
+ */
+function requestsWord(n) { return n === 1 ? 'request' : 'requests'; }
+function deadLetteredEvents(m) {
+  const e = num(m.failed_rows);
+  return e ? ` (${fmt(e)} ${e === 1 ? 'event' : 'events'})` : '';
+}
 function notDelivered(v, t) {
   const m = (v.summary || {}).values || {}, n = num(m.requests_not_delivered), c1 = ((firstRep(v).invariants || {}).C1 || {}).status;
-  if (n == null) return t('events lost', '–', '', 'committed, never delivered');
-  if (n === 0) return t('events lost', '0', 'good', 'committed, never delivered');
-  if (c1 === 'PASS') return t('dead-lettered', fmt(n), 'warnt', 'by the injected fault, as intended; none lost');
-  return t('events lost', fmt(n), 'bad', 'committed, never delivered');
+  if (n == null) return t('requests lost', '–', '', 'committed, an event never delivered');
+  if (n === 0) return t('requests lost', '0', 'good', 'committed, an event never delivered');
+  if (c1 === 'PASS') return t('requests dead-lettered', fmt(n), 'warnt',
+      `an event dead-lettered by the injected fault${deadLetteredEvents(m)}, as intended; none lost`);
+  return t('requests lost', fmt(n), 'bad', 'committed, an event never delivered');
 }
 function tiles(v) {
   const m = (v.summary || {}).values || {}, b = firstRep(v).bottleneck;
@@ -416,7 +426,9 @@ function oneLine(v) {
   if (f.length) bits.push(`<span class="badtext">✗ ${f.map(r => esc(checkTitle(r))).join(', ')}</span>`);
   else if (Object.keys(rep.invariants || {}).length) bits.push('every check held');
   const nd = num(m.requests_not_delivered), c1 = ((rep.invariants || {}).C1 || {}).status;
-  if (nd != null) bits.push(nd > 0 && c1 === 'PASS' ? `${fmt(nd)} dead-lettered by the fault, none lost` : `${fmt(nd)} lost`);
+  if (nd != null) bits.push(nd > 0 && c1 === 'PASS'
+      ? `${fmt(nd)} ${requestsWord(nd)} dead-lettered by the fault${deadLetteredEvents(m)}, none lost`
+      : `${fmt(nd)} ${requestsWord(nd)} lost`);
   if (num(m.e2e_latency_p99_ms) != null) bits.push(`99% within ${fmtMs(m.e2e_latency_p99_ms)}`);
   return bits.join(' · ');
 }
@@ -793,7 +805,7 @@ const LABELS = {
   throughput_max_per_replica: 'Best sustained rate per replica (events/s)', reaped: 'Claims released by the reaper', mark_skipped: 'Completion writes that found the row taken over',
   deadlocks: 'Database deadlocks', failed_rows: 'Events dead-lettered (FAILED)', requests_total: 'Requests sent', requests_ok: 'Requests answered OK',
   requests_5xx: 'Requests answered 5xx', requests_gateway_errors: 'Gateway errors (502/504, replica stopping)', requests_lock_failures: 'Requests refused on a lock',
-  requests_not_delivered: 'Committed but never delivered', requests_409: 'Requests refused (insufficient funds)', vm_cpu_p90_pct: 'Docker VM CPU, p90 (%)',
+  requests_not_delivered: 'Requests committed but not delivered (an event never arrived)', requests_409: 'Requests refused (insufficient funds)', vm_cpu_p90_pct: 'Docker VM CPU, p90 (%)',
   host_cpu_p90_pct: 'Host CPU, p90 (%)', machine_overloaded: 'Machine overloaded', drain_time_sec: 'Time to drain the backlog (s)', drain_rate: 'Drain rate (events/s)',
   drain_rate_per_replica: 'Drain rate per replica (events/s)', kafka_lag_max: 'Largest Kafka consumer lag', backlog_max_pending: 'Largest PENDING backlog',
   oldest_pending_max_sec: 'Oldest PENDING event (s)', trace_drops: 'Trace lines dropped', claim_p99_ms: 'Claim query, p99', deliveries: 'Deliveries (including repeats)',
@@ -859,7 +871,9 @@ function facts(v) {
   const nd = num(m.requests_not_delivered), c1 = ((rep.invariants || {}).C1 || {}).status;
   const f = (cls, text) => `<span class="fact ${cls}">${text}</span>`;
   const out = [];
-  if (nd != null) out.push(nd === 0 ? f('good', '0 lost') : c1 === 'PASS' ? f('warnt', `${fmt(nd)} dead-lettered by the fault, none lost`) : f('bad', `${fmt(nd)} lost`));
+  if (nd != null) out.push(nd === 0 ? f('good', '0 requests lost') : c1 === 'PASS'
+      ? f('warnt', `${fmt(nd)} ${requestsWord(nd)} dead-lettered by the fault${deadLetteredEvents(m)}, none lost`)
+      : f('bad', `${fmt(nd)} ${requestsWord(nd)} lost`));
   if (num(m.duplicates) != null) out.push(f(num(m.duplicates) ? 'warnt' : 'good', `${fmt(m.duplicates)} delivered twice`));
   if (num(m.wasted_attempts) != null) out.push(f(num(m.wasted_attempts) ? 'bad' : 'good', `${fmt(m.wasted_attempts)} wasted attempts`));
   if (num(m.e2e_latency_p99_ms) != null) out.push(f(why ? 'muted' : '', `99% delivered within ${fmtMs(m.e2e_latency_p99_ms)}`));
