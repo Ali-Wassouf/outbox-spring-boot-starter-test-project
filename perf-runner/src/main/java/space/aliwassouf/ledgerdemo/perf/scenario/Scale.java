@@ -1,6 +1,8 @@
 package space.aliwassouf.ledgerdemo.perf.scenario;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -104,12 +106,17 @@ public enum Scale {
             }
         }
         for (Scenario.Fault f : sc.faults) {
-            for (int i = 0; i < f.sequence.size(); i++) {
-                if (f.sequence.get(i) > max) {
-                    f.sequence.set(i, max);
-                    capped = true;
+            // Capping turns S25's 5, 6 ... 10 ... 5 into a row of 4s, each logged as "4 -> 4 replicas"
+            // without changing anything; a repeated count is dropped, so smoke runs 2, 3, 4, 3, 2.
+            List<Integer> counts = new ArrayList<>();
+            for (int n : f.sequence) {
+                int c = Math.min(n, max);
+                capped |= c != n;
+                if (counts.isEmpty() || counts.get(counts.size() - 1) != c) {
+                    counts.add(c);
                 }
             }
+            f.sequence = counts;
         }
         if (capped) {
             sc.scaleNote = "smoke: replicas capped at " + max;

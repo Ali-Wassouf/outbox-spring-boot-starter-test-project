@@ -1,17 +1,24 @@
 id: S25
 name: Scale up and down
-# H8: start with 2 replicas, add one every 60s up to 10, then remove one every 60s back to 2.
+# H8: start with 2 replicas, add one every 120s up to 6, then remove one every 120s back to 2.
+# The peak was 10 until 28 Dec: on an 8-CPU, 8 GB Docker VM the full run at 10 replicas asked for
+# about 11.6 CPUs and 8 GB of limits; replicas took up to 230 s to start, were killed at their 448 MB
+# limit (exit 137) and the run measured the machine, not scaling.
 # Scale-down is `docker compose up --scale` (a graceful stop of the removed containers), recorded
 # in the fault log with the removed replicas' instance ids, so C19 checks their release time (L10).
 proves: "L10 under scaling: partitions hand over cleanly (C8), claims stay exclusive (C12), removed replicas release their rows (C19)"
 findings: [L10]
 audit: true
-# 0.75 CPU per replica, as S7: at 0.35 (run 20261219-144748) the replicas were starved (host CPU p90
-# 100%, delivery 25 of 49 events/s), so the run measured starvation, not scaling.
-topology: { replicas: 2, env: { SVC_CPUS: "0.75", SHUTDOWN_GRACE_PERIOD: "5s" } }
+# Per replica: at 0.35 CPU (run 20261219-144748) the replicas were starved (host CPU p90 100%,
+# delivery 25 of 49 events/s). 1 CPU and 640 MB since 28 Dec: at 0.75 CPU and 448 MB the two starting replicas could not
+# carry 150 requests/s; within 30 s every request waited on the 5-connection pool (about 100 queued),
+# the heap filled, and the replicas went silent or were killed at the limit (exit 137) while Postgres
+# sat at 2% CPU. At the 6-replica peak the limits add up to about 10 CPUs and 7.3 GB: this needs a
+# Docker VM of 10 CPUs and 10 GiB (set 28 Dec; at 8 CPUs and 7.7 GiB it was overcommitted).
+topology: { replicas: 2, env: { SVC_CPUS: "1.0", SVC_MEM: "640m", SHUTDOWN_GRACE_PERIOD: "5s" } }
 load: { accounts: 10000, rate: 150, durationSec: 1080 }
 chaos: { latencyMedianMs: 5, latencyP99Ms: 40 }
 faults:
-  - { type: scale, at: 60, every: 60, timeoutSec: 30, sequence: [3, 4, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 5, 4, 3, 2] }
+  - { type: scale, at: 60, every: 120, timeoutSec: 30, sequence: [3, 4, 5, 6, 5, 4, 3, 2] }
 invariants: [C1, C2, C3, C5, C6, C8, C9, C11, C12, C19, C21]
 warmupSec: 30

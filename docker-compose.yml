@@ -109,6 +109,8 @@ services:
       OUTBOX_RELAY_ENABLED: ${RELAY_ENABLED:-true}
       OUTBOX_RELAY_POLL_INTERVAL: ${POLL_INTERVAL:-1s}
       OUTBOX_RELAY_BATCH_SIZE: ${BATCH_SIZE:-50}
+      # While batches come back full, claim again at once, up to this many batches per poll (1 = one).
+      OUTBOX_RELAY_MAX_BATCHES_PER_POLL: ${MAX_BATCHES_PER_POLL:-10}
       OUTBOX_RELAY_ORDERING: ${ORDERING:-PER_AGGREGATE}
       # Runs: head plus up to n-1 consecutive versions per aggregate per claim (1 = heads only).
       OUTBOX_RELAY_MAX_CLAIMS_PER_AGGREGATE: ${MAX_CLAIMS_PER_AGGREGATE:-10}

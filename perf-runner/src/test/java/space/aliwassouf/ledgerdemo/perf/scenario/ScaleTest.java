@@ -22,6 +22,15 @@ class ScaleTest {
     }
 
     @Test
+    void smokeDropsTheScaleStepsTheCapTurnsIntoRepeats() {
+        // S25 asks for 3, 4, 5, 6, 5, 4, 3, 2; capped, 5, 6, 5 were all "4 -> 4 replicas"
+        assertThat(ScenarioCatalog.load(NO_OVERRIDES, "S25", Scale.SMOKE).faults.get(0).sequence)
+                .containsExactly(3, 4, 3, 2);
+        assertThat(ScenarioCatalog.load(NO_OVERRIDES, "S25", Scale.FULL).faults.get(0).sequence)
+                .containsExactly(3, 4, 5, 6, 5, 4, 3, 2);
+    }
+
+    @Test
     void smokeLeavesSmallTopologiesAloneAndFullUnchanged() {
         assertThat(ScenarioCatalog.load(NO_OVERRIDES, "S1", Scale.SMOKE).scaleNote).isNull();
         Scenario full = ScenarioCatalog.load(NO_OVERRIDES, "S7", Scale.FULL);

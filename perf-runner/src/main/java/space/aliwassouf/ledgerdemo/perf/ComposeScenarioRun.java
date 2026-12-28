@@ -45,7 +45,7 @@ public final class ComposeScenarioRun {
             Map.entry("MAX_CLAIMS_PER_AGGREGATE", "10"), Map.entry("PROCESSING_VISIBILITY_TIMEOUT", "5m"),
             Map.entry("HANDLER_TIMEOUT", "8s"), Map.entry("REAPER_INTERVAL", "1m"), Map.entry("RETRY_MAX_INTERVAL", "5m"),
             Map.entry("PERF_TRACE_SAMPLE_PERCENT", "1"), Map.entry("CLAIM_STRATEGY", "head-marker"),
-            Map.entry("CIRCUIT_BREAKER", "true"));
+            Map.entry("CIRCUIT_BREAKER", "true"), Map.entry("MAX_BATCHES_PER_POLL", "10"));
 
     /**
      * C19: release bound = shutdown grace period + poll interval + this margin (s). The clock starts
@@ -276,6 +276,7 @@ public final class ComposeScenarioRun {
             // totalRows: a grouped preload (S23) leaves pendingRows at 0, which skipped the drain rate
             mi.preloadRows = sc.preload == null ? 0 : sc.preload.totalRows();
             mi.maxClaimsPerAggregate = Integer.parseInt(env.getOrDefault("MAX_CLAIMS_PER_AGGREGATE", "10"));
+            mi.maxBatchesPerPoll = Integer.parseInt(env.getOrDefault("MAX_BATCHES_PER_POLL", "10"));
             Map<String, Object> analysis = new MetricsAggregator(mi).compute();
             @SuppressWarnings("unchecked")
             Map<String, Object> metrics = (Map<String, Object>) analysis.get("metrics");

@@ -47,6 +47,8 @@ public final class MetricsAggregator {
         public long preloadRows;
         /** MAX_CLAIMS_PER_AGGREGATE: the longest run one claim takes per aggregate (S23's drain cap). */
         public int maxClaimsPerAggregate = 10;
+        /** outbox.relay.max-batches-per-poll: full batches back to back before one poll-interval sleep. */
+        public int maxBatchesPerPoll = 10;
     }
 
     private final Input in;
@@ -506,7 +508,11 @@ public final class MetricsAggregator {
         double completion = (endToMark.getTotalCount() == 0 ? 0 : endToMark.getMean() / 1e6)
                 + (renewToStart.getTotalCount() == 0 ? 0 : renewToStart.getMean() / 1e6);
         double claimP50 = claimDur.getTotalCount() == 0 ? 0 : claimDur.getValueAtPercentile(50) / 1e6;
-        double cycleModel = claimP50 + in.batchSize * (handlerMean + completion) + in.pollIntervalSec;
+        // Per batch. With a backlog a poll claims up to maxBatchesPerPoll full batches back to back and
+        // sleeps poll-interval once, so each batch carries 1/maxBatchesPerPoll of the sleep (before
+        // 1.1's max-batches-per-poll, one batch per poll: the whole interval).
+        double cycleModel = claimP50 + in.batchSize * (handlerMean + completion)
+                + in.pollIntervalSec / Math.max(1, in.maxBatchesPerPoll);
         Map<String, Object> model = new LinkedHashMap<>();
         model.put("batch", in.batchSize);
         model.put("poll_interval", in.pollIntervalSec);
@@ -520,6 +526,7 @@ public final class MetricsAggregator {
         model.put("cycle_measured", cycles.isEmpty() ? Double.NaN : Stats.round(Stats.median(cycles) / 1e6, 4));
         model.put("replicas", in.replicas);
         model.put("max_claims", in.maxClaimsPerAggregate);
+        model.put("max_batches_per_poll", in.maxBatchesPerPoll);
         long[] deep = deepPreload();
         if (deep[1] > 0) {
             model.put("deep_accounts", deep[1]);
