@@ -1,0 +1,5 @@
+# Scenario S15 (finding L4): adds blocking @Scheduled jobs to every ledger-service replica.
+services:
+  ledger-service:
+    environment:
+      PERF_SCHEDULER_STEALING: "true"

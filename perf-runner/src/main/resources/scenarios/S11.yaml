@@ -1,0 +1,14 @@
+id: S11
+name: Opposing publishes
+proves: "L5: publishing to the same aggregates in opposite orders neither deadlocks nor serializes (C9)"
+findings: [L5, T15]
+topology: { replicas: 3 }
+load:
+  accounts: 50
+  rate: 200
+  durationSec: 300
+  maxInFlight: 50
+  mix: { multiPublish: 1.0 }
+  overdrawShare: 0
+  distribution: { type: opposingPairs, pairs: 25 }
+warmupSec: 10

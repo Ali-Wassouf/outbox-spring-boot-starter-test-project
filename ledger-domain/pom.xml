@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>space.aliwassouf.ledgerdemo</groupId>
+        <artifactId>ledger-demo-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>ledger-domain</artifactId>
+    <packaging>jar</packaging>
+    <name>Ledger domain</name>
+    <description>The library-neutral half of every system under test: accounts, the HTTP API, the business
+        transaction and the message contract (business_tx_id, account_id, account_seq). Each
+        ledger-sut-&lt;library&gt; module adds one OutboxPort and the library's relay.</description>
+
+    <dependencies>
+        <!-- Trace only; perf-instrumentation's outbox dependency is optional, so none comes with it. -->
+        <dependency>
+            <groupId>space.aliwassouf.ledgerdemo</groupId>
+            <artifactId>perf-instrumentation</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+    </dependencies>
+</project>

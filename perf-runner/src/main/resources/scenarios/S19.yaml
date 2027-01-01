@@ -1,0 +1,32 @@
+id: S19
+name: Clock skew
+# L8: every time value the relay writes or compares (claim stamp, renewal, next_retry_at, reaper
+# cutoff, the claim query's :now, heartbeats) comes from OutboxClock, by default the database's
+# clock. One replica runs with a skewed clock (H3: a skewed java.time.Clock under its
+# DatabaseOutboxClock, PERF_CLOCK_SKEW in compose, SkewedClockConfiguration in perf-embedded). Handlers take 3-8s against a 5s handler
+# timeout and a 15s visibility timeout, so a reaper 20s ahead would release live claims (C21), let a
+# second instance claim them (C12) and count wasted attempts (C6), and a writer 20s behind would
+# schedule retries early (C15). With the fix every variant must PASS. The embedded control variant
+# runs the same skew with outbox.clock.source=LOCAL and must FAIL C21: it proves the check works.
+proves: "L8: a replica with a skewed clock neither reaps early (C21) nor double-claims (C12) nor retries early (C15)"
+findings: [L8]
+where: [C, E]
+audit: true
+topology:
+  replicas: 5
+  skewed: 1
+  env: { PROCESSING_VISIBILITY_TIMEOUT: "15s", HANDLER_TIMEOUT: "5s", REAPER_INTERVAL: "2s", BATCH_SIZE: "2",
+         KAFKA_SEND_TIMEOUT: "3s", KAFKA_DELIVERY_TIMEOUT_MS: "2500", KAFKA_REQUEST_TIMEOUT_MS: "2000",
+         RETRY_MAX_ATTEMPTS: "10", RETRY_INITIAL_INTERVAL: "2s", RETRY_MAX_INTERVAL: "20s" }
+load: { accounts: 500, rate: 2, durationSec: 600, mix: { deposit: 0.5, withdraw: 0.5 } }
+chaos: { latencyMedianMs: 4000, latencyP99Ms: 8000 }
+invariants: [C1, C2, C3, C5, C6, C8, C9, C11, C12, C15, C21]
+warmupSec: 30
+drainTimeoutSec: 900
+variants:
+  - { name: "skew +20s", where: [C], env: { SKEW: "+20s" } }
+  - { name: "skew +5s", where: [C], env: { SKEW: "+5s" } }
+  - { name: "skew -20s", where: [C], env: { SKEW: "-20s" } }
+  - { name: "skew +20s, database clock", where: [E], env: { SKEW: "+20s", CLOCK_SOURCE: "DATABASE" } }
+  - { name: "control: skew +20s, LOCAL clock", where: [E], env: { SKEW: "+20s", CLOCK_SOURCE: "LOCAL" },
+      expectFail: [C21], mayFail: [C4, C5, C6, C12, C15] }

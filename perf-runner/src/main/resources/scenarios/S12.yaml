@@ -1,0 +1,11 @@
+id: S12
+name: DB and Kafka brownout
+proves: "T5: no send outlives its handler run (C5); no stuck rows; recovery time"
+findings: [T5, T14]
+topology: { replicas: 5, env: { PROCESSING_VISIBILITY_TIMEOUT: "30s", REAPER_INTERVAL: "10s" } }
+load: { accounts: 10000, rate: 150, durationSec: 600 }
+faults:
+  - { type: toxic, proxy: postgres, at: 60, latencyMs: 20, durationSec: 300 }
+  - { type: cut, proxy: postgres, at: 400, durationSec: 5 }
+  - { type: cut, proxy: kafka, at: 470, durationSec: 10 }
+warmupSec: 30

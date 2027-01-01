@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>space.aliwassouf.ledgerdemo</groupId>
+        <artifactId>ledger-demo-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>ledger-sut-aliwassouf</artifactId>
+    <packaging>jar</packaging>
+    <name>Ledger SUT: outbox-spring-boot-starter</name>
+    <description>The system under test for outbox-spring-boot-starter: ledger-domain plus this library's
+        OutboxPort, event handler, relay settings and perf endpoints (compose service ledger-service)</description>
+
+    <dependencies>
+        <!-- Version from ${outbox.version} in the parent (B1): the locally installed build by default. -->
+        <dependency>
+            <groupId>space.aliwassouf</groupId>
+            <artifactId>outbox-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>space.aliwassouf.ledgerdemo</groupId>
+            <artifactId>ledger-domain</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>space.aliwassouf.ledgerdemo</groupId>
+            <artifactId>perf-instrumentation-aliwassouf</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <!-- Spring Boot 4 split Kafka autoconfiguration into its own opt-in starter. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!-- B2: the jar is built on the host (where ~/.m2 holds the installed library) and the
+             Dockerfile only copies it. A fixed name keeps the Dockerfile version-free. -->
+        <finalName>app</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

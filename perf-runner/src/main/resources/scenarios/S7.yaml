@@ -1,0 +1,12 @@
+id: S7
+name: Graceful rolling restart
+proves: "L1: a graceful shutdown mid-batch wastes no attempts (C6); L10: the stopped replica hands its claimed rows back within grace + poll + margin (C19); rebalancing"
+findings: [L1, L10]
+audit: true
+topology: { replicas: 10, env: { SVC_CPUS: "0.75", SHUTDOWN_GRACE_PERIOD: "5s" } }
+load: { accounts: 10000, rate: 250, durationSec: 600 }
+chaos: { latencyMedianMs: 5, latencyP99Ms: 40 }
+faults:
+  - { type: stop, at: 60, every: 45, rolling: true, restartAfter: 20, timeoutSec: 30 }
+invariants: [C1, C2, C3, C5, C6, C8, C9, C10, C11, C12, C19, C21]
+warmupSec: 30

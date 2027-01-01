@@ -14,13 +14,13 @@ Runs as a single replica (unlike `ledger-service`'s 10).
 [`AccountEventListener`](src/main/java/space/aliwassouf/ledgerdemo/consumer/AccountEventListener.java)
 (`@KafkaListener` on topic `account-events`) does two things per message:
 
-1. **Dedupe**: inserts into `received_event` keyed by the unique `outbox_event_id` header. Relies on
-   catching the database's unique-constraint violation on insert (not a pre-check `SELECT`, which
-   would have a race). A rejected duplicate is expected occasionally — Kafka's own at-least-once
-   redelivery — and is logged, not treated as an error.
-2. **Ordering tracking**: records each message's `sequence_number` header. `received_event` also
-   has a separate DB-generated `arrival_seq` column tracking true arrival order, independent of
-   `sequence_number` itself (the value actually being checked for violations).
+1. **Records every delivery**, duplicates included, in `received_event` (`arrival_seq` is the true
+   arrival order), so perf-runner can count duplicates.
+2. **Orders on the message contract**: `transactionId` (business_tx_id), `accountId` and `accountSeq`
+   come from the payload, so any outbox library can feed it. Per account, `accountSeq == last + 1`
+   is APPLIED, `<= last` DUPLICATE, `> last + 1` GAP (`account_state`). The library's
+   `outbox_event_id` and `aggregate_version` headers are stored when it sends them, and are
+   optional.
 
 ## REST API
 

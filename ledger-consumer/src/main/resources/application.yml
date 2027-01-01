@@ -5,10 +5,8 @@ spring:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger_consumer}
     username: ${DB_USERNAME:ledger}
     password: ${DB_PASSWORD:ledger}
-  jpa:
-    hibernate:
-      ddl-auto: validate
-    open-in-view: false
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:16}
   flyway:
     locations: classpath:db/migration
   kafka:
@@ -16,8 +14,18 @@ spring:
     consumer:
       group-id: ledger-consumer
       auto-offset-reset: earliest
+      max-poll-records: ${CONSUMER_MAX_POLL_RECORDS:500}
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      # Finding T11: one listener thread per topic partition (12), batch processing.
+      concurrency: ${CONSUMER_CONCURRENCY:12}
+
+perf:
+  trace:
+    enabled: ${PERF_TRACE_ENABLED:false}
+    dir: ${PERF_TRACE_DIR:/perf-out}
+    sample-percent: ${PERF_TRACE_SAMPLE_PERCENT:1}
 
 server:
   port: 8081
@@ -26,7 +34,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       show-details: always

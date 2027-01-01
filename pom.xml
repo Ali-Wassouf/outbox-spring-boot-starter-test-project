@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.1.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>space.aliwassouf.ledgerdemo</groupId>
+    <artifactId>ledger-demo-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>Ledger demo / outbox performance lab</name>
+
+    <!-- The harness itself: no outbox library in it. Each library's system under test is a profile,
+         sut-<adapter>, which scripts/perf.sh turns on for the adapter it runs (-P sut-<adapter>). -->
+    <modules>
+        <module>perf-instrumentation</module>
+        <module>ledger-domain</module>
+        <module>ledger-consumer</module>
+        <module>perf-runner</module>
+    </modules>
+
+    <profiles>
+        <!-- outbox-spring-boot-starter (adapter aliwassouf-starter): needs the library in ~/.m2
+             (scripts/install-library.sh). perf-embedded runs its relay in one JVM (mode E). -->
+        <profile>
+            <id>sut-aliwassouf-starter</id>
+            <modules>
+                <module>perf-instrumentation-aliwassouf</module>
+                <module>ledger-sut-aliwassouf</module>
+                <module>perf-embedded</module>
+            </modules>
+        </profile>
+    </profiles>
+
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- The outbox library build under test (B1). Default is the locally installed fixed build;
+             compare against the release with -Doutbox.version=1.0.0. -->
+        <outbox.version>1.1.0-SNAPSHOT</outbox.version>
+        <hdrhistogram.version>2.2.2</hdrhistogram.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>space.aliwassouf</groupId>
+                <artifactId>outbox-spring-boot-starter</artifactId>
+                <version>${outbox.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf</groupId>
+                <artifactId>outbox-core</artifactId>
+                <version>${outbox.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf.ledgerdemo</groupId>
+                <artifactId>perf-instrumentation</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf.ledgerdemo</groupId>
+                <artifactId>perf-instrumentation-aliwassouf</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf.ledgerdemo</groupId>
+                <artifactId>ledger-domain</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.hdrhistogram</groupId>
+                <artifactId>HdrHistogram</artifactId>
+                <version>${hdrhistogram.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

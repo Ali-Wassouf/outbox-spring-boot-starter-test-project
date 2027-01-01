@@ -1,0 +1,12 @@
+id: S3
+name: Ordering cost
+proves: "Cost of PER_AGGREGATE ordering against NONE; C3"
+findings: [L7, T3]
+topology: { replicas: 5 }
+load: { accounts: 10000, rate: 200, durationSec: 300 }
+warmupSec: 30
+variants:
+  - { name: "PER_AGGREGATE uniform", env: { ORDERING: PER_AGGREGATE } }
+  - { name: "NONE uniform", env: { ORDERING: NONE } }
+  - { name: "PER_AGGREGATE zipf", env: { ORDERING: PER_AGGREGATE }, distribution: { type: zipf, s: 1.1 } }
+  - { name: "NONE zipf", env: { ORDERING: NONE }, distribution: { type: zipf, s: 1.1 } }

@@ -1,0 +1,10 @@
+id: S9
+name: Hung handlers
+proves: "C4 (no overlapping handler runs per aggregate) and C5 with their documented exceptions"
+findings: [L2]
+where: [E]
+topology: { replicas: 2, env: { HANDLER_TIMEOUT: "2s", PROCESSING_VISIBILITY_TIMEOUT: "10s", REAPER_INTERVAL: "2s" } }
+load: { accounts: 2000, rate: 100, durationSec: 300 }
+chaos: { hangRate: 0.005, hangIgnoreInterruptShare: 0.5, hangMs: 15000 }
+invariants: [C1, C3, C4, C5, C6]
+warmupSec: 10

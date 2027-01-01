@@ -1,0 +1,10 @@
+id: S5
+name: Flaky downstream
+proves: "C1 (lost vs dead-lettered), C3 gaps are FAILED rows, C11"
+findings: [T8, T14]
+topology:
+  replicas: 5
+  env: { RETRY_MAX_ATTEMPTS: "5", RETRY_INITIAL_INTERVAL: "1s", RETRY_MAX_INTERVAL: "10s" }
+load: { accounts: 10000, rate: 150, durationSec: 300 }
+chaos: { transientFailureRate: 0.10, poisonRate: 0.001 }
+warmupSec: 30

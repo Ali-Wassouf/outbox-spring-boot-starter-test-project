@@ -1,0 +1,12 @@
+id: S4
+name: Hot account
+proves: "L7 per-aggregate cap; the other accounts are not starved"
+findings: [L7]
+topology: { replicas: 5 }
+load:
+  accounts: 10000
+  rate: 150
+  durationSec: 300
+  mix: { deposit: 0.6, withdraw: 0.4 }
+  distribution: { type: hot, share: 0.10 }
+warmupSec: 30

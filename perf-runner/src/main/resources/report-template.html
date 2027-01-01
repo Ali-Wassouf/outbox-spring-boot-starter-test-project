@@ -1,0 +1,1659 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outbox performance report</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --line: #d8dee4; --panel: #f6f8fa;
+    --pass: #1a7f37; --warn: #9a6700; --fail: #cf222e; --info: #0969da; --skip: #8c959f;
+    --s1: #0969da; --s2: #1a7f37; --s3: #bc4c00; --s4: #8250df; --s5: #cf222e; --s6: #1b7c83; --s7: #9a6700;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0d1117; --fg: #e6edf3; --muted: #8d96a0; --line: #30363d; --panel: #161b22;
+      --pass: #3fb950; --warn: #d29922; --fail: #f85149; --info: #58a6ff; --skip: #6e7681;
+      --s1: #58a6ff; --s2: #3fb950; --s3: #f0883e; --s4: #bc8cff; --s5: #ff7b72; --s6: #39c5cf; --s7: #d29922; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--fg); }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 36px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; color: var(--muted); font-weight: 600; }
+  .muted { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 12px; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; background: var(--panel); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code, pre { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre { background: var(--panel); padding: 10px; overflow: auto; border-radius: 6px; max-height: 360px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; }
+  .PASS { background: var(--pass); } .WARN { background: var(--warn); } .FAIL { background: var(--fail); }
+  .INFO { background: var(--info); } .SKIP { background: var(--skip); }
+  .banner { border-radius: 8px; padding: 14px 16px; border: 1px solid var(--line); background: var(--panel); margin: 14px 0; }
+  .banner.bad { border-color: var(--fail); box-shadow: inset 4px 0 0 var(--fail); }
+  .banner.good { box-shadow: inset 4px 0 0 var(--pass); }
+  .banner .big { font-size: 18px; font-weight: 700; color: var(--fail); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+  .chart { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
+  .chart .title { font-weight: 600; font-size: 13px; }
+  .chart .sub { font-size: 12px; color: var(--muted); }
+  .legend { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .legend span { margin-right: 10px; white-space: nowrap; }
+  .legend i { display: inline-block; width: 10px; height: 3px; margin-right: 4px; vertical-align: middle; }
+  svg text { fill: var(--muted); font-size: 10px; }
+  details { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; padding: 4px 10px; }
+  details summary { cursor: pointer; }
+  .offender { cursor: pointer; color: var(--info); }
+  .offender:hover { text-decoration: underline; }
+  nav.toc a { margin-right: 12px; color: var(--info); text-decoration: none; }
+  table.summary tr.nob td { border-bottom: none; }
+  td.sentence { color: var(--fg); padding: 2px 8px 10px; font-size: 13px; }
+  details.prov-ok { border: none; padding: 0; margin: 10px 0; color: var(--pass); }
+  details.prov-ok summary { color: var(--fg); }
+  .legend .lg { cursor: pointer; padding: 1px 4px; border-radius: 4px; user-select: none; }
+  .legend .lg:hover { background: var(--panel); }
+  .legend .lg.on { background: var(--panel); color: var(--fg); font-weight: 600; outline: 1px solid var(--line); }
+  .legend .lg.dim { opacity: 0.45; }
+  .legend .lg-reset { cursor: pointer; color: var(--info); margin-left: 6px; }
+  .readout { font-size: 12px; min-height: 16px; color: var(--muted); }
+  svg path.hit { cursor: pointer; }
+  svg text.focusnote { fill: var(--info); }
+  .variant { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
+  .block { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+  .blockhead { font-weight: 600; margin-bottom: 4px; }
+  p.sentence { font-size: 14px; margin: 4px 0 8px; }
+  tr.greyed td { opacity: 0.55; }
+  .small { font-size: 12px; }
+  .anim-wrap { display: grid; grid-template-columns: 1fr 300px; gap: 12px; }
+  canvas { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .controls button, .controls select { font: inherit; padding: 3px 10px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); border-radius: 6px; cursor: pointer; }
+  .scrub { position: relative; flex: 1; min-width: 260px; }
+  .scrub input { width: 100%; }
+  .scrub .mark { position: absolute; top: -4px; width: 2px; height: 8px; background: var(--fail); pointer-events: none; }
+  .side { border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 520px; overflow: auto; }
+  .kv td:first-child { color: var(--muted); width: 40%; }
+  .bar { height: 10px; background: var(--s1); border-radius: 2px; }
+  .barcell { width: 40%; }
+  p.lead { font-size: 16px; margin: 8px 0; }
+  .glance { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; margin: 12px 0; }
+  .card { display: block; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--panel); color: inherit; text-decoration: none; }
+  .card:hover { border-color: var(--info); }
+  .card.bad { box-shadow: inset 4px 0 0 var(--fail); } .card.good { box-shadow: inset 4px 0 0 var(--pass); }
+  .card .t { font-weight: 700; font-size: 15px; } .card .what { color: var(--muted); font-size: 13px; margin: 6px 0 8px; }
+  .card .runs > div { margin: 4px 0; }
+  .badtext { color: var(--fail); font-weight: 600; }
+  p.lead a { color: var(--info); }
+  ul.what { margin: 4px 0 6px; padding-left: 20px; }
+  details.variant { border: 1px solid var(--line); border-radius: 10px; padding: 6px 16px 10px; margin: 12px 0; }
+  details.variant > summary { font-size: 15px; padding: 6px 0; }
+  details.variant[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  .clockpanel { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; background: var(--panel); }
+  .clockpanel h4 { margin: 2px 0 6px; font-size: 15px; } .clockpanel .cpart { margin: 10px 0; }
+  .clockpanel .ct { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  .tile.bad .v { color: var(--fail); } .tile.good .v { color: var(--pass); }
+  .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 6px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-width: 150px; flex: 1; }
+  .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile.good .v { color: var(--pass); } .tile.bad .v { color: var(--fail); } .tile.warnt .v { color: var(--warn); } .tile.muted .v { color: var(--muted); }
+  .problem { border: 1px solid var(--fail); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: rgba(207,34,46,0.07); }
+  ul.offs { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+  ul.offs .tm, ol.story .tm { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .follow { cursor: pointer; color: var(--info); white-space: nowrap; }
+  .follow:hover { text-decoration: underline; }
+  ol.story { list-style: none; padding: 0; margin: 6px 0 14px; }
+  ol.story li { display: grid; grid-template-columns: 48px 24px 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); align-items: start; }
+  ol.story .tm { text-align: right; padding-top: 1px; }
+  ol.story .dot { width: 20px; height: 20px; border-radius: 50%; background: var(--skip); color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 20px; margin-top: 1px; }
+  ol.story .dot.fault { background: var(--warn); } ol.story .dot.bad { background: var(--fail); } ol.story .dot.good { background: var(--pass); } ol.story .dot.info { background: var(--info); }
+  ol.story .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; margin: 8px 0; }
+  svg text.bandn { fill: var(--fail); font-weight: 700; font-size: 11px; }
+  svg text.rowname { fill: var(--fg); font-size: 12px; }
+  svg text.mk { font-size: 13px; } svg text.startmark { fill: var(--pass); font-size: 11px; }
+  table.log td { padding: 2px 8px; } table.log tr.flag td { color: var(--fail); }
+  .controls label { color: var(--muted); }
+  .facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0 4px; font-size: 14px; align-items: baseline; }
+  .fact { font-weight: 600; font-variant-numeric: tabular-nums; } .fact.good { color: var(--pass); } .fact.bad { color: var(--fail); }
+  .fact.warnt { color: var(--warn); } .fact.muted { color: var(--muted); font-weight: 400; }
+  details.pline { border: none; padding: 0; margin: 2px 0; } details.pline > summary { font-size: 13px; }
+  .player { margin: 10px 0 6px; }
+  .caption { min-height: 46px; display: grid; grid-template-columns: 44px 26px 1fr; gap: 8px; align-items: start; font-size: 15px;
+    padding: 8px 10px; border: 1px solid var(--line); border-bottom: none; border-radius: 10px 10px 0 0; background: var(--panel); }
+  .caption .tm { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; padding-top: 1px; }
+  .caption .dot { width: 20px; height: 20px; border-radius: 50%; background: var(--skip); color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 20px; }
+  .caption .dot.fault { background: var(--warn); } .caption .dot.bad { background: var(--fail); } .caption .dot.good { background: var(--pass); } .caption .dot.info { background: var(--info); }
+  .caption .sub { color: var(--muted); font-size: 13px; }
+  .caption > span.muted { grid-column: 1 / -1; }
+  canvas.flow { width: 100%; aspect-ratio: 1200 / 400; display: block; border: 1px solid var(--line); border-radius: 0 0 10px 10px; background: var(--bg); }
+  .pctl { display: flex; gap: 10px; align-items: center; margin: 8px 0 2px; flex-wrap: wrap; }
+  .pctl .pbtn, .pctl select { font: inherit; padding: 4px 12px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: 6px; cursor: pointer; }
+  .pctl .pbtn { font-weight: 600; min-width: 92px; }
+  .pctl .clock { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 92px; }
+  .tl { position: relative; flex: 1; min-width: 300px; height: 46px; }
+  .tl canvas.tlc { position: absolute; inset: 0; width: 100%; height: 46px; border: 1px solid var(--line); border-radius: 6px; }
+  .tl input { position: absolute; inset: 0; width: 100%; height: 46px; opacity: 0; cursor: pointer; margin: 0; }
+  .more { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .more > details { margin: 0; } .more > details[open] { flex-basis: 100%; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Outbox Spring Boot Starter: performance report</h1>
+  <div class="muted" id="subtitle"></div>
+  <nav class="toc" id="toc"></nav>
+  <div id="provenance"></div>
+  <div id="adapter"></div>
+  <section id="summary"></section>
+  <section id="scenarios"></section>
+  <section id="animation"></section>
+  <section id="bottlenecks"></section>
+  <section id="traceability"></section>
+  <section id="environment"></section>
+  <section id="appendix"></section>
+</main>
+<script type="application/json" id="data">/*__DATA__*/{}</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById('data').textContent);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const num = (v) => (typeof v === 'number' && isFinite(v)) ? v : null;
+const fmt = (v, d) => { const n = num(v); if (n == null) return v == null ? '–' : esc(v);
+  if (d != null) return n.toFixed(d); if (Math.abs(n) >= 1000) return Math.round(n).toLocaleString('en');
+  if (Math.abs(n) >= 10 || Number.isInteger(n)) return String(Math.round(n * 10) / 10); return n.toPrecision(3); };
+const badge = (v) => `<span class="badge ${esc(v)}">${esc(v)}</span>`;
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const COLORS = ['--s1','--s2','--s3','--s4','--s5','--s6','--s7'];
+const color = (i) => css(COLORS[i % COLORS.length]);
+const scenarios = D.scenarios || [];
+
+// ------------------------------------------------------------------ header and provenance
+$('subtitle').textContent = `Run ${D.runId || ''} · ${(D.adapter || {}).name ? 'library ' + D.adapter.name + ' · ' : ''}scale ${D.scale || ''} · ${D.repeat || 1} repetition(s) · outbox ${D.outboxVersion || ''} · generated ${D.generatedAt || ''}`;
+$('toc').innerHTML = ['summary:At a glance','scenarios:Scenarios','animation:Follow one account','bottlenecks:What limited each run',
+  'traceability:Findings','environment:Environment','appendix:Appendix']
+  .map(s => { const [id, t] = s.split(':'); return `<a href="#${id}">${t}</a>`; }).join('');
+
+(function provenance() {
+  const p = D.provenance || {};
+  const checks = p.checks || [];
+  const failed = checks.filter(c => !c.ok);
+  const stale = p.stale, unverified = p.imageUnverified;
+  const bad = failed.length > 0 || stale || unverified;
+  const flags = [];
+  if (stale) flags.push('STALE BUILD');
+  if (unverified) flags.push('UNVERIFIED IMAGE');
+  if (failed.length && !flags.length) flags.push('PROVENANCE CHECK FAILED');
+  const jars = Object.entries(p.jars || {}).map(([k, v]) => `<code>${esc(k)}</code> ${esc(String(v).slice(0, 16))}…`).join('<br>');
+  const details = `<table class="kv"><tbody>
+      <tr><td>Library version</td><td><b>${esc(p.version)}</b> (expected ${esc(p.expectedVersion)})</td></tr>
+      <tr><td>Git commit</td><td><code>${esc(p.gitCommit)}</code> on <code>${esc(p.gitBranch)}</code>${p.gitDirty ? ' <b>with uncommitted changes</b>' : ', clean'}</td></tr>
+      <tr><td>Installed</td><td>${esc(p.builtAt)} from <code>${esc(p.libraryDir)}</code></td></tr>
+      <tr><td>Jar hashes (sha256)</td><td>${jars || '–'}</td></tr>
+    </tbody></table>
+    <table><thead><tr><th></th><th>Check</th><th>Detail</th></tr></thead><tbody>
+      ${checks.map(c => `<tr><td>${c.ok ? '✓' : '✗'}</td><td>${esc(c.name)}</td><td>${esc(c.detail)}</td></tr>`).join('')}
+    </tbody></table>`;
+  if (!bad && p.notVerified) {
+    $('provenance').innerHTML = `<details class="prov-ok"><summary>Library build not verified: ${esc(p.notVerified)}.
+      ${unverified === false ? 'The Docker image runs the jar built on the host.' : ''} <span class="muted">Details</span></summary>${details}</details>`;
+    return;
+  }
+  if (!bad) {
+    // Everything matches: one line. The details only matter when a check fails.
+    $('provenance').innerHTML = `<details class="prov-ok"><summary>✓ Tested outbox <b>${esc(p.version)}</b>
+      (${p.gitDirty ? 'your working tree, uncommitted changes included' : 'commit ' + esc(String(p.gitCommit || '').slice(0, 8))}),
+      installed ${esc(p.builtAt)}; the Docker image runs exactly that jar. <span class="muted">Details</span></summary>${details}</details>`;
+    return;
+  }
+  $('provenance').innerHTML = `<div class="banner bad"><div class="big">${flags.join(' · ')}</div>
+    <p>The numbers below may not describe the library build you meant to test.
+    ${stale ? 'Library sources changed after it was installed: run <code>scripts/install-library.sh</code> and rerun.' : ''}</p>${details}</div>`;
+})();
+
+// ------------------------------------------------------------------ the library under test (adapter)
+(function adapter() {
+  const a = D.adapter;
+  if (!a) return;
+  const features = a.features || [];
+  const claimed = features.filter(f => f.claimed).length;
+  const notGraded = a.notGraded || [];
+  const skips = D.skips || [];
+  const table = `<table><thead><tr><th></th><th>Feature</th><th>Meaning</th><th>Invariants that need it</th></tr></thead><tbody>
+    ${features.map(f => `<tr><td>${f.claimed ? '✓' : '✗'}</td><td><code>${esc(f.feature)}</code></td><td>${esc(f.meaning)}</td>
+      <td>${esc((f.invariants || []).join(', ') || '–')}</td></tr>`).join('')}</tbody></table>`;
+  const skipTable = skips.length ? `<h4>Everything that was not checked, and why</h4>
+    <table><thead><tr><th>Scenario</th><th>What</th><th>Variants</th><th>Why</th></tr></thead><tbody>
+    ${skips.map(x => `<tr><td>${esc(x.scenario)}</td><td>${esc(x.what)}</td><td>${esc(x.variants || '–')}</td><td>${esc(x.why)}</td></tr>`).join('')}</tbody></table>` : '';
+  $('adapter').innerHTML = `<details${notGraded.length ? ' open' : ''}><summary>Library under test: <b>${esc(a.name)}</b>,
+    ${esc(a.library)} (module <code>${esc(a.module)}</code>); claims ${claimed} of ${features.length} features${notGraded.length
+      ? `, so <b>${notGraded.length} invariant(s) are not graded</b>` : ', every invariant applies'}${skips.length ? `; ${skips.length} SKIP(s) in this run` : ''}.
+    <span class="muted">Details</span></summary>
+    <p class="muted">A library is graded only on what it claims: an invariant whose feature is missing is a SKIP with the reason, not a FAIL.</p>
+    ${notGraded.length ? `<ul>${notGraded.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${table}${skipTable}</details>`;
+})();
+
+// ------------------------------------------------------------------ verdict summary
+function variantsOf(s) { return s.variants || []; }
+function firstRep(v) { return (v.reps || [])[0] || {}; }
+function val(v, k) { return ((v.summary || {}).values || {})[k]; }
+function fmtMs(ms) { const n = num(ms); if (n == null) return '–'; return n >= 10000 ? fmt(n / 1000, 0) + ' s' : n >= 1000 ? fmt(n / 1000, 1) + ' s' : fmt(n, 0) + ' ms'; }
+
+/** Why the speed numbers of a run can't be trusted, or null if they can. */
+function untrusted(v) {
+  const b = firstRep(v).bottleneck || {};
+  if ((v.summary || {}).overloaded) return 'the machine ran above 85% CPU, so slowness may be the laptop, not the library';
+  if (b.stage === 'load generator' && (b.util || 0) >= 0.9) return 'the load generator itself was saturated, so the requests were not sent as planned';
+  return null;
+}
+
+/** Correctness: the invariants (C1 to C21) plus duplicates and wasted attempts. */
+function correctness(v) {
+  const inv = (v.summary || {}).invariants || {};
+  const ids = Object.keys(inv);
+  const failed = ids.filter(id => inv[id] === 'FAIL');
+  const checked = ids.filter(id => inv[id] !== 'SKIP');
+  return { failed, checked, verdict: !checked.length ? 'SKIP' : failed.length ? 'FAIL' : 'PASS' };
+}
+
+/** Speed: the expectations that are about numbers (everything but invariants). */
+function speed(v) {
+  const ex = (v.expectations || []);
+  let verdict = 'PASS', judged = 0;
+  for (const e of ex) {
+    const w = e.verdictIfNotOverloaded && untrusted(v) ? 'INFO' : e.verdict;
+    if (w === 'FAIL') verdict = 'FAIL'; else if (w === 'WARN' && verdict !== 'FAIL') verdict = 'WARN';
+    if (w !== 'INFO' && w !== 'SKIP') judged++;
+  }
+  return { verdict: judged ? verdict : 'INFO', judged, total: ex.length };
+}
+
+/** One plain sentence describing what happened in the run. */
+function sentence(s, v) {
+  const m = (v.summary || {}).values || {};
+  const c = correctness(v);
+  const parts = [];
+  const delivered = num(m.deliveries) != null ? num(m.deliveries) - (num(m.duplicates) || 0) : null;
+  if (num(m.requests_not_delivered) === 0 || (c.verdict === 'PASS' && !c.failed.length)) {
+    parts.push(delivered != null ? `all ${fmt(delivered)} events delivered` : 'every event delivered');
+  } else if (num(m.requests_not_delivered) > 0) {
+    parts.push(`<b>${fmt(m.requests_not_delivered)} committed ${requestsWord(num(m.requests_not_delivered))} had an event that never reached the consumer</b>`);
+  }
+  parts.push(num(m.duplicates) ? `${fmt(m.duplicates)} delivered twice` : 'none twice');
+  if (num(m.wasted_attempts)) parts.push(`<b>${fmt(m.wasted_attempts)} attempts wasted</b>`);
+  if (c.failed.length) parts.push(`<b>failed checks: ${c.failed.join(', ')}</b>`);
+  const speedBits = [];
+  if (num(m.delivered_rate) != null) speedBits.push(`${fmt(m.delivered_rate)} events/s delivered`);
+  if (num(m.e2e_latency_p99_ms) != null) speedBits.push(`99% of events arrived within ${fmtMs(m.e2e_latency_p99_ms)}`);
+  const why = untrusted(v);
+  let text = parts.join(', ') + '.';
+  if (speedBits.length) text += ' ' + speedBits.join(', ') + (why ? ` <i>(not meaningful: ${why})</i>.` : '.');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// ------------------------------------------------------------------ plain-language helpers
+const short = (n) => String(n == null ? '' : n).replace(/^perflab-/, '');
+function mmss(sec) {
+  const n = num(sec); if (n == null) return '–';
+  const a = Math.abs(n), m = Math.floor(a / 60), s = Math.floor(a % 60);
+  return (n < 0 ? '−' : '') + m + ':' + String(s).padStart(2, '0');
+}
+/** "L8: a replica ... (C21) nor ..." → ["a replica ... nor ..."]: the finding and check ids are for the appendix. */
+function plainWhat(p) {
+  return String(p || '').split(';').map(x => x.replace(/^\s*[A-Z]\d+\b[^:]{0,30}:\s*/, '')
+    .replace(/\s*\((?:[A-Z]\d+[^)]*)\)/g, '').trim()).filter(Boolean).map(x => x.charAt(0).toUpperCase() + x.slice(1));
+}
+const checkTitle = (r) => String(r.name || r.id).split(':')[0];
+const checkWhy = (r) => { const i = String(r.name || '').indexOf(':'); return i < 0 ? '' : r.name.slice(i + 1).trim(); };
+function failedChecks(rep) { return Object.values(rep.invariants || {}).filter(r => r && r.status === 'FAIL'); }
+
+/** The run's faults in time order, numbered as in the story and on the charts. */
+function numberedFaults(rep) {
+  const w = rep.windowStartMs || 0;
+  return (rep.faults || []).slice().sort((a, b) => a.t - b.t)
+    .map((f, i) => ({ f, n: i + 1, t0: (f.t - w) / 1000,
+      t1: f.end && f.end > f.t + 1000 && !['scale', 'requeue'].includes(f.type) ? (f.end - w) / 1000 : null, text: faultText(f) }));
+}
+function faultText(f) {
+  const tg = esc(short(f.target)), d = esc(f.detail || '');
+  switch (f.type) {
+    case 'stop': return `Stopped <b>${tg}</b> gracefully (SIGTERM, as in a deploy)`;
+    case 'kill': return `Killed <b>${tg}</b> without warning (SIGKILL, as in a crash)`;
+    case 'cut': return `Cut the network link to <b>${tg}</b>`;
+    case 'toxic': return `Degraded the link to <b>${tg}</b>: ${d}`;
+    case 'scale': { const m = /(\d+)\s*->\s*(\d+)/.exec(f.detail || ''); return m ? `Scaled the service from <b>${m[1]} to ${m[2]}</b> replicas` : `Scaled: ${d}`; }
+    case 'requeue': return `Requeued the dead-lettered events through the admin API`;
+    case 'churn': return `Restarted replicas one after another (${d})`;
+    default: return `${esc(f.type)} ${tg} ${d}`;
+  }
+}
+
+function releaseLine(st, bound) {
+  const ends = st.ends || {}, held = st.held || 0;
+  if (!held) return { ok: true, text: 'It held no claimed events at that moment.' };
+  const words = { released: 'handed back for another replica', published: 'finished sending first', reaped: 'stayed locked until the reaper freed them',
+    failed: 'dead-lettered', retry: 'scheduled for a retry' };
+  const parts = Object.entries(ends).map(([k, n]) => `${fmt(n)} ${words[k] || k}`);
+  const x = num(st.maxReleaseSec), ok = x != null && x <= bound;
+  return { ok, text: `It held ${fmt(held)} claimed event(s): ${parts.join(', ')}. ${ok ? `All were free after ${fmt(x)} s` : `The last one was free only after <b>${x == null ? 'never' : fmt(x) + ' s'}</b>`} (allowed: ${fmt(bound)} s).` };
+}
+
+/** What happened in a run, as a list of moments in time order. */
+function storyFor(s, v, rep) {
+  const items = [], m = (v.summary || {}).values || {}, w = rep.windowStartMs || 0;
+  const tp = rep.throughput;
+  if (num(m.request_rate)) items.push({ t: 0, kind: 'info', html: `Load starts: about <b>${fmt(m.request_rate)} requests/s</b>, each one a transaction that writes an outbox event` });
+  else if (num(m.backlog_max_pending)) items.push({ t: 0, kind: 'info', html: `Starts with <b>${fmt(m.backlog_max_pending)} events</b> already waiting in the outbox, and no new requests` });
+  const c19 = (rep.invariants || {}).C19, bound = c19 && c19.boundSec;
+  const stops = (c19 && c19.stops) || [];
+  for (const nf of numberedFaults(rep)) {
+    const f = nf.f, subs = [];
+    const mine = stops.filter(st => Math.abs(st.t - f.t) < 120000 && (short(st.target) === short(f.target)
+      || (f.removed || []).some(r => short(r.name) === short(st.target))));
+    let kind = 'fault';
+    for (const st of mine) { const r = releaseLine(st, bound); subs.push(`${f.type === 'scale' ? esc(short(st.target)) + ': ' : ''}${r.ok ? '✓' : '✗'} ${r.text}`); if (!r.ok) kind = 'bad'; }
+    if (f.type === 'requeue' && f.result) subs.push(`${fmt(f.result.requeued)} put back to PENDING, ${fmt(f.result.skippedOutOfOrder)} left FAILED because a later version of their account was already delivered`);
+    items.push({ t: nf.t0, n: nf.n, kind, html: nf.text, sub: subs.join('<br>') });
+    if (nf.t1 != null && (f.type === 'stop' || f.type === 'kill')) items.push({ t: nf.t1, kind: 'info', html: `${esc(short(f.target))} is started again` });
+    if (nf.t1 != null && (f.type === 'cut' || f.type === 'toxic')) items.push({ t: nf.t1, kind: 'info', html: `Link to ${esc(short(f.target))} restored` });
+  }
+  if (tp && num(m.request_rate) && num(tp.windowEndSec)) items.push({ t: tp.windowEndSec, kind: 'info', html: `Load stops (${fmt(m.requests_total)} requests sent in total)` });
+  if (rep.backlog && rep.backlog.length) {
+    let best = null; for (const b of rep.backlog) { const open = (b[1] || 0) + (b[2] || 0); if (!best || open > best[1]) best = [b[0], open]; }
+    if (best && best[1] > 0 && best[0] > 2) items.push({ t: best[0], kind: 'info', html: `Most events waiting at once: <b>${fmt(best[1])}</b>` });
+  }
+  const rc = rep.recovery;
+  if (rc && num(rc.recoveredAtSec) != null) items.push({ t: rc.recoveredAtSec, kind: 'good', html: 'The backlog is back to its pre-outage level' });
+  for (const r of failedChecks(rep)) {
+    const o = (r.offenders || []).find(x => x.t);
+    if (o) items.push({ t: o.t / 1e6 - w / 1000, kind: 'bad', html: `✗ First break of “${esc(checkTitle(r))}”: ${esc(o.msg)}`, sub: r.violations > 1 ? `${fmt(r.violations)} times in total, see the problems above` : '' });
+  }
+  if (rep.drainEndMs) items.push({ t: (rep.drainEndMs - w) / 1000, kind: failedChecks(rep).length ? 'info' : 'good',
+    html: `Outbox empty: every event delivered or dead-lettered${num(m.failed_rows) ? ` (${fmt(m.failed_rows)} dead-lettered)` : ''}` });
+  return items.sort((a, b) => a.t - b.t);
+}
+function storyBlock(items) {
+  if (!items.length) return '<p class="muted">Nothing was recorded for this run.</p>';
+  return `<ol class="story">${items.map(i => `<li><span class="tm">${mmss(i.t)}</span><span class="dot ${i.kind}">${i.n || ''}</span>
+    <div>${i.html}${i.sub ? `<div class="sub">${i.sub}</div>` : ''}</div></li>`).join('')}</ol>`;
+}
+
+function smooth(a, k) { const o = []; let s = 0; for (let i = 0; i < a.length; i++) { s += a[i] || 0; if (i >= k) s -= a[i - k] || 0; o.push(s / Math.min(k, i + 1)); } return o; }
+function mainCharts(rep, bands) {
+  const out = [], tp = rep.throughput, w = rep.windowStartMs || 0;
+  if (tp) {
+    const off = ((tp.t0 || w) - w) / 1000, sm = (arr) => smooth(arr || [], 5).map((y, i) => [i + off, y]);
+    out.push(lineChart({ title: 'Events per second', sub: '5-second average. Numbered bands are the moments in the story.', xunit: 's', bands,
+      series: [{ name: 'requests sent', points: sm(tp.sent), color: css('--muted'), width: 1 },
+        { name: 'delivered to the consumer', points: sm(tp.delivered), color: css('--s2'), width: 2 },
+        { name: 'requests failed', points: sm(tp.failed), color: css('--fail'), width: 1 }] }));
+  }
+  if (rep.backlog && rep.backlog.length) {
+    out.push(lineChart({ title: 'Events waiting in the outbox', sub: 'not yet delivered (PENDING or being sent), and dead-lettered (FAILED)', xunit: 's', bands,
+      series: [{ name: 'waiting', points: rep.backlog.map(b => [b[0], (b[1] || 0) + (b[2] || 0)]), color: css('--s1'), width: 2 },
+        { name: 'dead-lettered', points: rep.backlog.map(b => [b[0], b[3]]), color: css('--fail'), width: 1.5 }] }));
+  }
+  return out.join('');
+}
+
+/**
+ * Committed requests with an event never delivered: lost, unless C1 holds (then dead-lettered for an
+ * injected reason). This counts requests, not events: a transfer writes two events, so S26's 59
+ * FAILED events were 55 requests. The event count (failed_rows) goes alongside when there is one.
+ */
+function requestsWord(n) { return n === 1 ? 'request' : 'requests'; }
+function deadLetteredEvents(m) {
+  const e = num(m.failed_rows);
+  return e ? ` (${fmt(e)} ${e === 1 ? 'event' : 'events'})` : '';
+}
+function notDelivered(v, t) {
+  const m = (v.summary || {}).values || {}, n = num(m.requests_not_delivered), c1 = ((firstRep(v).invariants || {}).C1 || {}).status;
+  if (n == null) return t('requests lost', '–', '', 'committed, an event never delivered');
+  if (n === 0) return t('requests lost', '0', 'good', 'committed, an event never delivered');
+  if (c1 === 'PASS') return t('requests dead-lettered', fmt(n), 'warnt',
+      `an event dead-lettered by the injected fault${deadLetteredEvents(m)}, as intended; none lost`);
+  return t('requests lost', fmt(n), 'bad', 'committed, an event never delivered');
+}
+function tiles(v) {
+  const m = (v.summary || {}).values || {}, b = firstRep(v).bottleneck;
+  const t = (k, value, cls, sub) => `<div class="tile ${cls || ''}"><div class="v">${value}</div><div class="k">${k}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  const zero = (x, badIfMore) => num(x) == null ? '' : num(x) === 0 ? 'good' : badIfMore ? 'bad' : 'warnt';
+  const why = untrusted(v);
+  return `<div class="tiles">
+    ${notDelivered(v, t)}
+    ${t('delivered twice', fmt(m.duplicates), zero(m.duplicates, false), 'allowed, but should be rare')}
+    ${t('attempts wasted', fmt(m.wasted_attempts), zero(m.wasted_attempts, true), 'counted without a real failure')}
+    ${t('99% delivered within', fmtMs(m.e2e_latency_p99_ms), why ? 'muted' : '', num(m.e2e_latency_p50_ms) != null ? `half within ${fmtMs(m.e2e_latency_p50_ms)}` : '')}
+    ${t('delivered per second', fmt(m.delivered_rate), why ? 'muted' : '', num(m.request_rate) ? `${fmt(m.request_rate)} requests/s sent` : '')}
+    ${b ? t('busiest part', fmt((b.util || 0) * 100, 0) + '%', (b.util || 0) >= 0.9 ? 'warnt' : '', esc(b.stage)) : ''}</div>
+    ${why ? `<div class="muted small">Speed numbers are greyed out: ${esc(why)}.</div>` : ''}`;
+}
+
+function problemsBlock(rep, key) {
+  const failed = failedChecks(rep); if (!failed.length) return '';
+  const w = rep.windowStartMs || 0;
+  return `<div class="problems">${failed.map(r => {
+    const os = (r.offenders || []).slice(0, 5);
+    return `<div class="problem"><div><b>✗ ${esc(checkTitle(r))}</b> <span class="muted small">check ${esc(r.id)}</span></div>
+      ${checkWhy(r) ? `<div>Expected: ${esc(checkWhy(r))}.</div>` : ''}
+      <div>Found: ${esc(r.detail || '')}</div>
+      ${os.length ? `<ul class="offs">${os.map(o => `<li><span class="tm">${o.t ? mmss(o.t / 1e6 - w / 1000) : ''}</span> ${esc(o.msg)}
+        ${o.agg && key >= 0 ? `<span class="follow" data-key="${key}" data-agg="${esc(o.agg)}">follow this account →</span>` : ''}</li>`).join('')}</ul>` : ''}
+      ${(r.violations || 0) > os.length ? `<div class="muted small">and ${fmt(r.violations - os.length)} more</div>` : ''}</div>`; }).join('')}</div>`;
+}
+
+function oneLine(v) {
+  const m = (v.summary || {}).values || {}, rep = firstRep(v), f = failedChecks(rep);
+  const bits = [];
+  if (f.length) bits.push(`<span class="badtext">✗ ${f.map(r => esc(checkTitle(r))).join(', ')}</span>`);
+  else if (Object.keys(rep.invariants || {}).length) bits.push('every check held');
+  const nd = num(m.requests_not_delivered), c1 = ((rep.invariants || {}).C1 || {}).status;
+  if (nd != null) bits.push(nd > 0 && c1 === 'PASS'
+      ? `${fmt(nd)} ${requestsWord(nd)} dead-lettered by the fault${deadLetteredEvents(m)}, none lost`
+      : `${fmt(nd)} ${requestsWord(nd)} lost`);
+  if (num(m.e2e_latency_p99_ms) != null) bits.push(`99% within ${fmtMs(m.e2e_latency_p99_ms)}`);
+  return bits.join(' · ');
+}
+
+// ------------------------------------------------------------------ at a glance
+(function glance() {
+  const runs = scenarios.flatMap(s => variantsOf(s).map(v => ({ s, v })));
+  const bad = runs.filter(x => x.v.verdict === 'FAIL');
+  const cards = scenarios.map(s => {
+    const vs = variantsOf(s);
+    const what = plainWhat(s.proves);
+    return `<a class="card ${s.verdict === 'FAIL' ? 'bad' : s.verdict === 'PASS' ? 'good' : ''}" href="#sc-${esc(s.id)}">
+      <div class="t">${badge(s.verdict)} ${esc(s.id)} · ${esc(s.name)}</div>
+      <div class="what">${what.map(esc).join('. ')}${what.length ? '.' : ''}</div>
+      <div class="runs">${vs.map(v => `<div>${badge(v.verdict)} ${esc(v.name)}${v.expectFail ? ' <span class="muted">(control)</span>' : ''}
+        <div class="muted small">${oneLine(v)}</div></div>`).join('') || `<div class="muted">${esc(s.note || '')}</div>`}</div></a>`;
+  }).join('');
+  $('summary').innerHTML = `<h2>At a glance</h2>
+    <p class="lead">${runs.length - bad.length} of ${runs.length} runs passed.${bad.length ? ` Failed: ${bad.map(x => `<a href="#sc-${esc(x.s.id)}">${esc(x.s.id)} ${esc(x.v.name)}</a>`).join(', ')}.` : ''}</p>
+    <p class="muted">Each run answers two questions. <b>Correct?</b> must always hold, however busy the machine was: no event lost,
+    none out of order, no attempt counted without a real failure. <b>How fast?</b> depends on the machine, so it is only judged
+    when the run measured the library and not the laptop. Click a card for the story of that scenario.</p>
+    <div class="glance">${cards}</div>
+    <details><summary>What PASS, WARN, FAIL, INFO, SKIP and control mean</summary><table class="kv"><tbody>
+      <tr><td>${badge('PASS')}</td><td>Checked, and met the expectation.</td></tr>
+      <tr><td>${badge('WARN')}</td><td>Missed the target but inside a tolerance band, for example a rate 20 to 40% off the model. Worth a look, not a failure.</td></tr>
+      <tr><td>${badge('FAIL')}</td><td>Checked and missed: a correctness check broke, or a number fell outside its hard limit.</td></tr>
+      <tr><td>${badge('INFO')}</td><td>Shown but not judged: no baseline yet, a report-only number, or a speed number from an overloaded run.</td></tr>
+      <tr><td>${badge('SKIP')}</td><td>Not checked in this scenario.</td></tr>
+      <tr><td><span class="badge INFO">control</span></td><td>A run that breaks something on purpose; it passes when the check it targets <i>does</i> catch the problem.</td></tr>
+    </tbody></table></details>`;
+})();
+
+// ------------------------------------------------------------------ bottleneck panel
+function bottleneckMeaning(b) {
+  const u = b.util || 0, st = String(b.stage || '');
+  if (st === 'load generator' && u >= 0.9) return 'The test harness was the limit: the speed numbers describe the load generator, not the library.';
+  if (st === 'toxiproxy' && u >= 0.9) return 'The test harness was the limit: every Postgres and Kafka call of the replicas passes through toxiproxy, and it ran out of CPU. Adding replicas cannot raise throughput past it; raise TOXIPROXY_CPUS. The speed numbers describe the proxy, not the library.';
+  if (u < 0.7) return 'Nothing was near its limit: the run measured the system comfortably below capacity.';
+  if (st.startsWith('relay')) return 'The relay\'s poll cycle is the limit, as the throughput model predicts. More replicas, a bigger batch or a shorter poll interval raise it.';
+  if (st.includes('CPU')) return `${st} is the limit: the replicas need more CPU (or more replicas) before the relay itself is the limit.`;
+  if (st.includes('consumer')) return 'The consumer is the limit: end-to-end latency is consumer-bound, not outbox-bound.';
+  if (st.startsWith('outbox pool')) return 'The outbox\'s own connection pool is the limit: its threads wait for connections. Raise outbox.connection-pool.maximum-pool-size, or check what holds them.';
+  if (st.startsWith('application pool')) return `${st} is the limit: application requests wait for connections. With the outbox's own pool the relay doesn't wait with them.`;
+  if (st.toLowerCase().includes('postgres') || st.toLowerCase().includes('hikari')) return `${st} is the limit: the database side, not the relay, caps throughput.`;
+  return `${st} is the stage closest to its limit.`;
+}
+
+(function bottlenecks() {
+  const rows = [];
+  for (const s of scenarios) for (const v of variantsOf(s)) {
+    const b = firstRep(v).bottleneck; if (!b) continue;
+    const top = (b.stages || []).slice(0, 4).map(st => `${esc(st.stage)} ${fmt(st.util * 100, 0)}%`).join(' · ');
+    rows.push(`<tr><td>${esc(s.id)} <span class="muted">${esc(v.name)}</span></td><td><b>${esc(b.stage)}</b></td>
+      <td class="barcell"><div class="bar" style="width:${Math.min(100, (b.util || 0) * 100)}%"></div></td><td class="num">${fmt((b.util || 0) * 100, 0)}%</td>
+      <td>${esc(bottleneckMeaning(b))}<div class="muted">busiest stages: ${top}${num(b.predictedReplicaRate) != null ? ` · the model says one replica can relay about ${fmt(b.predictedReplicaRate)} events/s` : ''}</div></td></tr>`);
+  }
+  $('bottlenecks').innerHTML = `<h2>What limited each run</h2><details><summary>Show the table</summary>
+    <p class="muted">For each stage (service CPU, the relay's poll cycle, Postgres, Kafka, the consumer, nginx, toxiproxy, the load generator) the share of its capacity it used.
+    The busiest one is what capped throughput. Read it to know what to tune next, and whether the run measured the library at all.</p>
+    <table><thead><tr><th>Run</th><th>Busiest stage</th><th></th><th class="num">Busy</th><th>What it means</th></tr></thead>
+    <tbody>${rows.join('') || '<tr><td colspan="5" class="muted">no compose runs</td></tr>'}</tbody></table></details>`;
+})();
+
+// ------------------------------------------------------------------ SVG charts
+// Line charts are interactive: click a legend label (or a line) to focus that series. The other
+// series fade, the y-axis rescales to the focused one (so a small series next to a big one becomes
+// readable), and hovering shows the values at that time. Click again, or "show all", to reset.
+const CHARTS = {};
+let chartSeq = 0;
+function lineChart(opts) {
+  const ok = p => num(p[0]) != null && num(p[1]) != null;
+  const series = (opts.series || []).filter(s => s.points && s.points.some(ok))
+    .map((s, i) => Object.assign({}, s, { c: s.color || color(i), pts: s.points.filter(ok) }));
+  if (!series.length) return `<div class="chart"><div class="title">${esc(opts.title)}</div><div class="sub">no data</div></div>`;
+  const id = 'ch' + (chartSeq++);
+  CHARTS[id] = { opts, series, focus: null };
+  const legend = series.map((s, i) => `<span class="lg" data-chart="${id}" data-s="${i}" title="click to focus this line; click again to show all"><i style="background:${s.c}"></i>${esc(s.name)}</span>`).join('');
+  return `<div class="chart" id="${id}"><div class="title">${esc(opts.title)}</div>${opts.sub ? `<div class="sub">${esc(opts.sub)}</div>` : ''}
+    <div class="svgwrap">${chartSvg(id)}</div>
+    <div class="legend">${legend}<span class="lg-reset" data-chart="${id}" hidden>show all</span></div>
+    <div class="readout" id="${id}-ro">&nbsp;</div></div>`;
+}
+
+function chartSvg(id) {
+  const ch = CHARTS[id], { opts, series, focus } = ch;
+  const W = 560, H = 210, L = 46, R = 10, T = 10, B = 26;
+  const all = series.flatMap(s => s.pts);
+  const x0 = opts.xmin != null ? opts.xmin : Math.min(...all.map(p => p[0]));
+  const x1 = Math.max(...all.map(p => p[0]), x0 + 1e-9);
+  const yPts = focus == null ? all : series[focus].pts;
+  const ymax = Math.max(...yPts.map(p => p[1]), opts.ymin || 0);
+  const y0 = 0, y1 = ymax * 1.08 || 1;
+  const sx = x => L + (x - x0) / (x1 - x0 || 1) * (W - L - R);
+  const sy = y => H - B - (y - y0) / (y1 - y0 || 1) * (H - T - B);
+  ch.scale = { x0, x1, W, L, R, T, B, H, sx };
+  let g = `<defs><clipPath id="${id}-clip"><rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></clipPath></defs>`;
+  for (let i = 0; i <= 4; i++) { const y = y0 + (y1 - y0) * i / 4;
+    g += `<line x1="${L}" x2="${W - R}" y1="${sy(y)}" y2="${sy(y)}" stroke="${css('--line')}" stroke-width="0.5"/>`;
+    g += `<text x="${L - 4}" y="${sy(y) + 3}" text-anchor="end">${fmt(y)}</text>`; }
+  for (let i = 0; i <= 5; i++) { const x = x0 + (x1 - x0) * i / 5;
+    g += `<text x="${sx(x)}" y="${H - 8}" text-anchor="middle">${fmt(x)}${opts.xunit || ''}</text>`; }
+  (opts.bands || []).forEach(b => { const a = Math.max(x0, b.x0), c = Math.min(x1, b.x1 == null ? b.x0 + (x1 - x0) / 200 : b.x1);
+    if (c >= a) g += `<rect x="${sx(a)}" y="${T}" width="${Math.max(1.5, sx(c) - sx(a))}" height="${H - T - B}" fill="${css('--fail')}" opacity="${b.x1 == null ? 0.6 : 0.13}"><title>${esc(b.label)}</title></rect>`
+      + (b.n ? `<text x="${sx(a) + 3}" y="${T + 11}" class="bandn">${b.n}</text>` : ''); });
+  if (opts.greyUntil != null) g += `<rect x="${sx(x0)}" y="${T}" width="${Math.max(0, sx(Math.min(opts.greyUntil, x1)) - sx(x0))}" height="${H - T - B}" fill="${css('--muted')}" opacity="0.10"><title>warm-up, excluded from percentiles</title></rect>`;
+  const order = series.map((s, i) => i).filter(i => i !== focus);
+  if (focus != null) order.push(focus);          // focused line drawn last, on top
+  for (const i of order) {
+    const s = series[i];
+    const d = s.pts.map((p, j) => `${j ? 'L' : 'M'}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join('');
+    const dim = focus != null && i !== focus;
+    const w = focus === i ? 2.6 : (s.width || 1.5);
+    g += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${w}" ${s.dash ? 'stroke-dasharray="4 3"' : ''} opacity="${dim ? 0.15 : 1}" clip-path="url(#${id}-clip)"/>`;
+    // a wide invisible stroke so the line is easy to click
+    g += `<path d="${d}" fill="none" stroke="transparent" stroke-width="9" data-chart="${id}" data-s="${i}" class="hit" clip-path="url(#${id}-clip)"><title>${esc(s.name)}: click to focus</title></path>`;
+  }
+  if (focus != null) g += `<text x="${W - R}" y="${T + 10}" text-anchor="end" class="focusnote">y-axis scaled to ${esc(series[focus].name)}</text>`;
+  g += `<line class="guide" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="${css('--muted')}" stroke-width="0.7" visibility="hidden"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" data-chart="${id}">${g}</svg>`;
+}
+
+function redrawChart(id) {
+  const el = document.getElementById(id), ch = CHARTS[id];
+  el.querySelector('.svgwrap').innerHTML = chartSvg(id);
+  el.querySelectorAll('.lg').forEach(lg => {
+    const i = +lg.dataset.s;
+    lg.classList.toggle('on', ch.focus === i);
+    lg.classList.toggle('dim', ch.focus != null && ch.focus !== i);
+  });
+  el.querySelector('.lg-reset').hidden = ch.focus == null;
+}
+
+function toggleFocus(id, i) {
+  const ch = CHARTS[id]; if (!ch) return;
+  ch.focus = ch.focus === i ? null : i;
+  redrawChart(id);
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  const lg = t.closest('.lg') || t.closest('path.hit');
+  if (lg && lg.dataset.chart) { toggleFocus(lg.dataset.chart, +lg.dataset.s); return; }
+  const reset = t.closest('.lg-reset');
+  if (reset) { CHARTS[reset.dataset.chart].focus = null; redrawChart(reset.dataset.chart); }
+});
+
+/** The value of a series at x: the nearest point. */
+function valueAt(pts, x) {
+  let best = null, bd = Infinity;
+  for (const p of pts) { const d = Math.abs(p[0] - x); if (d < bd) { bd = d; best = p; } }
+  return best;
+}
+
+document.addEventListener('mousemove', (e) => {
+  const t = e.target;
+  const svg = t && t.closest ? t.closest('svg[data-chart]') : null;
+  document.querySelectorAll('svg[data-chart] .guide').forEach(gl => { if (!svg || !svg.contains(gl)) gl.setAttribute('visibility', 'hidden'); });
+  if (!svg) return;
+  const id = svg.dataset.chart, ch = CHARTS[id], sc = ch.scale;
+  const r = svg.getBoundingClientRect();
+  const vx = (e.clientX - r.left) * sc.W / r.width;
+  if (vx < sc.L || vx > sc.W - sc.R) return;
+  const x = sc.x0 + (vx - sc.L) / (sc.W - sc.L - sc.R) * (sc.x1 - sc.x0);
+  const shown = ch.focus == null ? ch.series.map((s, i) => i) : [ch.focus];
+  const parts = shown.map(i => { const s = ch.series[i], p = valueAt(s.pts, x);
+    return p ? `<span style="color:${s.c}">■</span> ${esc(s.name)} <b>${fmt(p[1])}</b>` : ''; }).filter(Boolean);
+  const guide = svg.querySelector('.guide');
+  guide.setAttribute('x1', sc.sx(x)); guide.setAttribute('x2', sc.sx(x)); guide.setAttribute('visibility', 'visible');
+  document.getElementById(id + '-ro').innerHTML = `at ${fmt(x)}${ch.opts.xunit || ''}: ` + parts.join(' · ');
+});
+
+function barChart(title, rows, sub) {
+  const max = Math.max(...rows.map(r => Math.max(num(r.p99) || 0, num(r.p50) || 0)), 1e-9);
+  return `<div class="chart"><div class="title">${esc(title)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+    <table>${rows.map(r => `<tr><td style="width:34%">${esc(r.name)}</td><td class="barcell"><div class="bar" style="width:${(num(r.p50) || 0) / max * 100}%"></div>
+      <div class="bar" style="width:${(num(r.p99) || 0) / max * 100}%;background:${css('--s3')};margin-top:2px"></div></td>
+      <td class="num">p50 ${fmt(r.p50)} · p99 ${fmt(r.p99)} ms <span class="muted">(n=${fmt(r.count)})</span></td></tr>`).join('')}</table>
+    <div class="legend"><span><i style="background:${css('--s1')}"></i>p50</span><span><i style="background:${css('--s3')}"></i>p99</span></div></div>`;
+}
+
+function stripChart(title, partitions, x0, x1) {
+  const names = Object.keys(partitions || {}); if (!names.length) return '';
+  const W = 560, rowH = 14, L = 120, H = names.length * rowH + 24;
+  const sx = x => L + (x - x0) / (x1 - x0 || 1) * (W - L - 10);
+  let g = '';
+  names.forEach((n, i) => {
+    const y = 6 + i * rowH;
+    g += `<text x="${L - 4}" y="${y + 10}" text-anchor="end">${esc(n.replace(/^perflab-/, ''))}</text>`;
+    const pts = partitions[n];
+    for (let j = 0; j < pts.length; j++) {
+      const [t, s, e] = pts[j]; const tn = j + 1 < pts.length ? pts[j + 1][0] : t + 0.5;
+      const c = s === -2 ? css('--fail') : s < 0 ? css('--skip') : `hsl(${(s / 64) * 300},60%,50%)`;
+      g += `<rect x="${sx(t)}" y="${y}" width="${Math.max(0.5, sx(tn) - sx(t))}" height="${rowH - 3}" fill="${c}"><title>${s === -2 ? 'down' : s < 0 ? 'empty range' : `partitions ${s}-${e}`} at ${fmt(t)}s</title></rect>`;
+    }
+  });
+  return `<div class="chart"><div class="title">${esc(title)}</div><div class="sub">colour = start of the replica's partition range; grey = empty; red = not responding</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%">${g}</svg></div>`;
+}
+
+// ------------------------------------------------------------------ per scenario
+function faultBands(rep) {
+  const start = rep.windowStartMs || 0;
+  return (rep.faults || []).map(f => ({ x0: (f.t - start) / 1000, x1: f.end ? (f.end - start) / 1000 : null, label: `${f.type} ${f.target} ${f.detail || ''}` }));
+}
+
+function invariantsPanel(rep, key) {
+  const inv = rep.invariants || {};
+  return Object.values(inv).filter(Boolean).map(r => {
+    const offenders = (r.offenders || []).map((o, i) => `<li><span class="offender" data-key="${key}" data-t="${o.t || ''}" data-agg="${esc(o.agg || '')}">${esc(o.msg)}</span>${o.agg ? ` <span class="muted">${esc(o.agg)}${o.v != null ? ' v' + o.v : ''}</span>` : ''}</li>`).join('');
+    const body = `<div class="muted">${esc(r.detail || '')}${r.note ? ' · ' + esc(r.note) : ''}</div>${offenders ? `<ol>${offenders}</ol>` : ''}`;
+    const xf = r.expectedFail ? ` <span class="badge INFO" title="expected-fail control: the violation is induced on purpose">expected fail: ${esc(r.statusAsChecked)}</span>` : '';
+    const head = `${badge(r.status)}${xf} <b>${esc(r.id)}</b> ${esc(r.name)} ${r.violations ? `<span class="muted">(${r.violations} violations)</span>` : ''}`;
+    return r.status === 'FAIL' ? `<details open><summary>${head}</summary>${body}</details>` : `<details><summary>${head}</summary>${body}</details>`;
+  }).join('');
+}
+
+function expectationsTable(v) {
+  const ex = v.expectations || [];
+  if (!ex.length) return '<p class="muted">No expectations for this scenario.</p>';
+  const spread = (v.summary || {}).spread || {};
+  return `<table><thead><tr><th>Expectation</th><th>Kind</th><th>Formula, values filled in</th><th class="num">Expected</th><th class="num">Actual (min–max)</th><th class="num">Ratio</th><th>Verdict</th></tr></thead><tbody>
+    ${ex.map(e => { const s = spread[e.name] || spread[e.metric];
+      return `<tr><td><b>${esc(e.name)}</b>${e.why ? `<div class="muted">${esc(e.why)}</div>` : ''}</td><td>${esc(e.kind)}</td>
+      <td><code>${esc(e.formula || '')}</code>${e.filled ? `<div class="muted"><code>${esc(e.filled)}</code></div>` : ''}</td>
+      <td class="num">${esc(e.expectedText || fmt(e.expected))}</td><td class="num">${fmt(e.actual)}${s && s[0] !== s[1] ? ` <span class="muted">(${fmt(s[0])}–${fmt(s[1])})</span>` : ''}</td>
+      <td class="num">${fmt(e.ratio, 2)}</td><td>${badge(e.verdict)}${e.note ? `<div class="muted">${esc(e.note)}</div>` : ''}${e.verdictIfNotOverloaded ? `<div class="muted">would be ${esc(e.verdictIfNotOverloaded)}</div>` : ''}</td></tr>`; }).join('')}
+  </tbody></table>`;
+}
+
+function chartsFor(rep) {
+  const out = [];
+  const bands = faultBands(rep);
+  const tp = rep.throughput;
+  const warm = ((rep.env || {}).warmup) || null;
+  if (tp) {
+    const pts = (arr) => (arr || []).map((y, i) => [i, y]);
+    out.push(lineChart({ title: 'Throughput over time', sub: 'per second; red bands are faults', xunit: 's', bands,
+      series: [{ name: 'requests sent', points: pts(tp.sent), color: css('--muted'), width: 1 }, { name: 'committed', points: pts(tp.committed) },
+        { name: 'delivered (first arrival)', points: pts(tp.delivered) }, { name: 'failed', points: pts(tp.failed), color: css('--fail') }] }));
+  }
+  const lat = rep.latency || {};
+  if (lat.e2eWindows && lat.e2eWindows.length) {
+    out.push(lineChart({ title: 'End-to-end latency per 10s window', sub: 'from the intended request time to the consumer, ms', xunit: 's', bands,
+      series: [{ name: 'p50', points: lat.e2eWindows.map(w => [w[0], w[1]]) }, { name: 'p90', points: lat.e2eWindows.map(w => [w[0], w[2]]) },
+        { name: 'p99', points: lat.e2eWindows.map(w => [w[0], w[3]]) }, { name: 'max', points: lat.e2eWindows.map(w => [w[0], w[4]]), dash: true }] }));
+  }
+  if (lat.e2eCurve && lat.e2eCurve.length) {
+    out.push(lineChart({ title: 'HDR percentile curve, end to end', sub: 'x: percentile, y: ms (warm-up excluded)', xunit: '',
+      series: [{ name: 'this run', points: lat.e2eCurve }] }));
+  }
+  if (rep.backlog && rep.backlog.length) {
+    out.push(lineChart({ title: 'Backlog by status, with Kafka lag', xunit: 's', bands,
+      series: [{ name: 'PENDING', points: rep.backlog.map(b => [b[0], b[1]]) }, { name: 'PROCESSING', points: rep.backlog.map(b => [b[0], b[2]]) },
+        { name: 'FAILED', points: rep.backlog.map(b => [b[0], b[3]]), color: css('--fail') }, { name: 'Kafka consumer lag', points: rep.backlog.map(b => [b[0], b[6]]), dash: true }] }));
+  }
+  if (rep.stages) {
+    const st = rep.stages;
+    out.push(barChart('Stage latencies (sampled accounts)', [
+      ['commit → claim (queue wait)', st.commitToClaim], ['claim → handler start (waiting in the batch, L2)', st.claimToHandlerStart],
+      ['handler (Kafka ack)', st.handler], ['handler end → mark', st.handlerEndToMark], ['broker → consumer', st.brokerToConsumer],
+      ['claim query', st.claimQuery]].map(([n, s]) => Object.assign({ name: n }, s || {})), 'from the trace, on Postgres-aligned clocks'));
+  }
+  if (rep.perReplicaSeries && Object.keys(rep.perReplicaSeries).length) {
+    out.push(lineChart({ title: 'Throughput per replica', sub: 'outbox_events_published_total rate', xunit: 's', bands,
+      series: Object.entries(rep.perReplicaSeries).map(([n, p]) => ({ name: n, points: p, width: 1 })) }));
+  }
+  if (rep.partitions) {
+    const all = Object.values(rep.partitions).flat(); const ts = all.map(p => p[0]);
+    if (ts.length) out.push(stripChart('Partition ownership timeline', rep.partitions, Math.min(...ts), Math.max(...ts)));
+  }
+  if (rep.hikari && Object.keys(rep.hikari).length) {
+    out.push(lineChart({ title: 'Application pool: threads waiting for a connection', sub: 'per replica, Hikari, scraped every 2 s (T10)', xunit: 's', bands,
+      series: Object.entries(rep.hikari).map(([n, p]) => ({ name: n.replace(/^perflab-/, ''), points: p.map(x => [x[0], x[1]]), width: 1 })) }));
+  }
+  if (rep.outboxPool && Object.keys(rep.outboxPool).length) {
+    out.push(lineChart({ title: 'Outbox pool: threads waiting for a connection', sub: 'per replica, the library\'s own Hikari pool "outbox" (dashed: connections in use)', xunit: 's', bands,
+      series: Object.entries(rep.outboxPool).flatMap(([n, p]) => {
+        const name = n.replace(/^perflab-/, '');
+        return [{ name: name + ' waiting', points: p.map(x => [x[0], x[1]]), width: 1 },
+          { name: name + ' in use', points: p.map(x => [x[0], x[2]]), width: 1, dash: true }];
+      }) }));
+  }
+  if (rep.db && rep.db.length) {
+    out.push(lineChart({ title: 'Database: commits/s, lock waits, deadlocks', xunit: 's', bands,
+      series: [{ name: 'commits/s', points: rep.db.map(d => [d[0], d[1]]) }, { name: 'locks waiting', points: rep.db.map(d => [d[0], d[2]]) },
+        { name: 'deadlocks (cumulative)', points: rep.db.map(d => [d[0], d[3] - rep.db[0][3]]), color: css('--fail') },
+        { name: 'relay_instance rows', points: rep.db.map(d => [d[0], d[4]]), dash: true }, { name: 'live instances', points: rep.db.map(d => [d[0], d[5]]), dash: true }] }));
+  }
+  if (rep.cpuSeries && Object.keys(rep.cpuSeries).length) {
+    out.push(lineChart({ title: 'CPU per container', sub: '% of one core (docker stats)', xunit: 's', bands,
+      series: Object.entries(rep.cpuSeries).map(([n, p]) => ({ name: n.replace(/^perflab-/, ''), points: p, width: 1 })) }));
+  }
+  if (rep.steps) {
+    out.push(lineChart({ title: 'Delivered rate per load step', sub: 'x: request rate, y: delivered/s (second half of each step)', xunit: '',
+      series: [{ name: 'delivered/s', points: rep.steps.map(s => [s.requestRate, s.deliveredRate]) }] }));
+  }
+  out.push(...newPanels(rep, bands));
+  return out.join('');
+}
+// ------------------------------------------------------------------ L8 to L11 panels
+function invCount(rep, id, key) { const r = (rep.invariants || {})[id]; return r && r.counts ? r.counts[key] : null; }
+function skewSummary(s) {
+  const rows = variantsOf(s).filter(v => firstRep(v).skew && (firstRep(v).skew.configured || firstRep(v).skew.clockSource)).map(v => { const rep = firstRep(v); const k = rep.skew;
+    return `<tr><td>${esc(v.name)}${v.expectFail ? ' <span class="badge INFO">control</span>' : ''}</td><td>${esc(k.configured)}${k.clockSource ? ` <span class="muted">(${esc(k.clockSource)} clock)</span>` : ''}</td>
+      <td class="num">${fmt(k.measuredMs)}</td><td class="num">${fmt(invCount(rep, 'C21', 'premature'))} <span class="muted">of ${fmt(invCount(rep, 'C21', 'reaperReleases'))}</span></td>
+      <td class="num">${fmt(invCount(rep, 'C12', 'overlaps'))}</td><td class="num">${fmt(invCount(rep, 'C15', 'early'))}</td><td class="num">${fmt(invCount(rep, 'C6', 'wastedAttempts'))}</td><td>${badge(v.verdict)}</td></tr>`; });
+  if (!rows.length) return '';
+  return `<div class="chart"><div class="title">Clock skew panel (L8)</div><div class="sub">premature reaps (C21), overlapping claims (C12), early retries (C15) and wasted attempts (C6) against the configured skew; all audit-based, in database time</div>
+    <table><thead><tr><th>Variant</th><th>Configured skew</th><th class="num">Measured offset ms</th><th class="num">Premature reaps</th><th class="num">Overlapping claims</th><th class="num">Early retries</th><th class="num">Wasted attempts</th><th>Verdict</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+function newPanels(rep, bands) {
+  const out = [];
+  if (rep.skew && rep.skew.series && Object.keys(rep.skew.series).length) {
+    out.push(lineChart({ title: 'Clock offset against Postgres per replica (H3)', sub: `ms, positive = ahead; configured ${rep.skew.configured || 'none'}`, xunit: 's', bands,
+      series: Object.entries(rep.skew.series).map(([n, p]) => ({ name: n.replace(/^perflab-/, ''), points: p, width: 1 })) }));
+  }
+  const cq = rep.claimQuery;
+  if (cq && cq.windows && cq.windows.length) {
+    out.push(lineChart({ title: 'Claim query panel (L9): CLAIM_BATCH duration over time', sub: 'ms per 10s window; dashed = PENDING rows / 1000', xunit: 's', bands,
+      series: [{ name: 'p50', points: cq.windows.map(w => [w[0], w[1]]) }, { name: 'p99', points: cq.windows.map(w => [w[0], w[2]]) },
+        { name: 'PENDING (thousands)', points: cq.windows.map(w => [w[0], num(w[4]) == null ? null : w[4] / 1000]), dash: true, color: css('--muted') }] }));
+    const byDepth = cq.windows.filter(w => num(w[4]) != null).slice().sort((a, b) => a[4] - b[4]);
+    if (byDepth.length) out.push(lineChart({ title: 'Claim p99 against backlog depth', sub: 'x: PENDING rows, y: ms', xunit: '',
+      series: [{ name: 'p99', points: byDepth.map(w => [w[4], w[2]]) }, { name: 'p50', points: byDepth.map(w => [w[4], w[1]]) }] }));
+  }
+  const ap = rep.appendix || {};
+  const probe = ap.claimQueryDeep && ap.claimQueryDeep.found ? ap.claimQueryDeep : ap.claimQuery;
+  if (probe && probe.found) {
+    const st = probe.statement || {};
+    out.push(`<div class="chart"><div class="title">Claim statement (pg_stat_statements, /* outbox_claim */)</div><div class="sub">${probe === ap.claimQueryDeep ? 'captured at backlog depth ' + fmt(probe.pendingAtCapture) : 'at the end of the run'}</div>
+      <table class="kv"><tbody>${Object.entries(st).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v)}</td></tr>`).join('')}</tbody></table>
+      <details><summary>Statement text</summary><pre>${esc(probe.query)}</pre></details>
+      ${probe.analyzePlan ? `<details><summary>EXPLAIN (ANALYZE, BUFFERS) of the live statement</summary><pre>${esc(probe.analyzePlan)}</pre></details>` : ''}
+      ${probe.genericPlan ? `<details><summary>EXPLAIN (GENERIC_PLAN)</summary><pre>${esc(probe.genericPlan)}</pre></details>` : ''}</div>`);
+  }
+  const c19 = (rep.invariants || {}).C19;
+  if (c19 && c19.stops && c19.stops.length) {
+    const bound = c19.boundSec || 1;
+    const max = Math.max(bound, ...c19.stops.map(x => num(x.maxReleaseSec) || 0));
+    out.push(`<div class="chart"><div class="title">Graceful release time (L10, C19)</div><div class="sub">per stopped replica: time until every row it held was PENDING or terminal; bound ${fmt(bound)}s (grace + poll + margin)</div>
+      <table>${c19.stops.map(x => { const v = num(x.maxReleaseSec); const late = v == null ? x.held > 0 : v > bound;
+        return `<tr><td style="width:30%">${esc(String(x.target).replace(/^perflab-/, ''))}</td><td class="barcell"><div class="bar" style="width:${v == null ? (x.held ? 100 : 0) : v / max * 100}%;background:${late ? css('--fail') : css('--s2')}"></div></td>
+        <td class="num">${v == null ? (x.held ? 'never' : '–') : fmt(v) + 's'} <span class="muted">(${fmt(x.held)} rows${x.ends ? ': ' + esc(Object.entries(x.ends).map(([k, n]) => k + ' ' + n).join(', ')) : ''})</span></td></tr>`; }).join('')}</table></div>`);
+  }
+  if (rep.recovery || rep.requeues) {
+    const series = [];
+    if (rep.backlog) { series.push({ name: 'PENDING + PROCESSING', points: rep.backlog.map(b => [b[0], b[1] + b[2]]) });
+      series.push({ name: 'FAILED', points: rep.backlog.map(b => [b[0], b[3]]), color: css('--fail') }); }
+    out.push(lineChart({ title: 'Outage and recovery (L11)', sub: 'outbox rows by status; red band = the outage', xunit: 's', bands, series }));
+    if (rep.heap && rep.heap.length) out.push(lineChart({ title: 'Heap during the outage', sub: 'largest heap of any replica, MB', xunit: 's', bands,
+      series: [{ name: 'heap used (max over replicas)', points: rep.heap }] }));
+    const rq = rep.requeues || [];
+    const rc = rep.recovery || {};
+    out.push(`<div class="chart"><div class="title">Recovery and requeue</div><table class="kv"><tbody>
+      <tr><td>Outage</td><td>${fmt(rc.outageStartSec)}s to ${fmt(rc.outageEndSec)}s</td></tr>
+      <tr><td>Backlog when the link came back</td><td>${fmt(rc.backlogAtRestore)} open, ${fmt(rc.failedAtRestore)} FAILED</td></tr>
+      <tr><td>Back to the pre-outage level at</td><td>${rc.recoveredAtSec == null ? 'not within the run' : fmt(rc.recoveredAtSec) + 's'}</td></tr>
+      ${rq.map(r => `<tr><td>Requeue at ${fmt((r.t - (rep.windowStartMs || 0)) / 1000)}s (${esc(JSON.stringify(r.request || {}))})</td><td>${r.error ? `<span class="badge FAIL">error</span> ${esc(r.error)}`
+        : `<b>${fmt(r.requeued)}</b> requeued, <b>${fmt(r.skippedOutOfOrder)}</b> skipped out of order${r.durationMs != null ? ` <span class="muted">(${fmt(r.durationMs)} ms)</span>` : ''}`}</td></tr>`).join('')}
+      <tr><td>C1 after recovery</td><td>${fmt(invCount(rep, 'C1', 'requeuedDelivered'))} delivered after a requeue, ${fmt(invCount(rep, 'C1', 'failedOutage'))} FAILED during the outage</td></tr>
+    </tbody></table></div>`);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ per-scenario sections
+const LABELS = {
+  delivered_rate: 'Events delivered per second', committed_rate: 'Events committed per second', request_rate: 'Requests sent per second',
+  e2e_latency_p50_ms: 'Half of events arrived within', e2e_latency_p99_ms: '99% of events arrived within', e2e_latency_p999_ms: '99.9% of events arrived within',
+  e2e_latency_max_ms: 'Slowest event', e2e_latency_p99_ms_first_step: '99% arrived within (lowest load step)', non_hot_e2e_p99_ms: '99% of other accounts\' events within',
+  http_latency_p99_ms: '99% of HTTP responses within', duplicates: 'Events delivered more than once', wasted_attempts: 'Attempts counted without a real failure',
+  throughput_per_replica: 'One replica at full load (events/s)', throughput_saturated: 'Cluster at full load (events/s)', throughput_max: 'Best sustained rate (events/s)',
+  throughput_max_per_replica: 'Best sustained rate per replica (events/s)', reaped: 'Claims released by the reaper', mark_skipped: 'Completion writes that found the row taken over',
+  deadlocks: 'Database deadlocks', failed_rows: 'Events dead-lettered (FAILED)', requests_total: 'Requests sent', requests_ok: 'Requests answered OK',
+  requests_5xx: 'Requests answered 5xx', requests_gateway_errors: 'Gateway errors (502/504, replica stopping)', requests_lock_failures: 'Requests refused on a lock',
+  requests_not_delivered: 'Requests committed but not delivered (an event never arrived)', requests_409: 'Requests refused (insufficient funds)', vm_cpu_p90_pct: 'Docker VM CPU, p90 (%)',
+  host_cpu_p90_pct: 'Host CPU, p90 (%)', machine_overloaded: 'Machine overloaded', drain_time_sec: 'Time to drain the backlog (s)', drain_rate: 'Drain rate (events/s)',
+  drain_rate_per_replica: 'Drain rate per replica (events/s)', kafka_lag_max: 'Largest Kafka consumer lag', backlog_max_pending: 'Largest PENDING backlog',
+  oldest_pending_max_sec: 'Oldest PENDING event (s)', trace_drops: 'Trace lines dropped', claim_p99_ms: 'Claim query, p99', deliveries: 'Deliveries (including repeats)',
+  hot_account_rate: 'Hot account: events/s', scaling_efficiency_10: 'Scaling efficiency at 10 replicas', consumer_rate: 'Consumer capacity (msg/s)',
+  failed_at_restore: 'FAILED when the link came back', requeued: 'Events requeued', outbox_rows: 'Rows left in outbox_event', cycle_measured: 'Measured poll cycle (s)',
+  'model.batch': 'Batch size', 'model.poll_interval': 'Poll interval (s)', 'model.handler_latency_mean': 'Mean handler time (s)', 'model.handler_latency_p99_ms': 'Handler time, p99 (ms)',
+  'model.claim_p50': 'Claim query, median (s)', 'model.cycle': 'Predicted poll cycle (s)', 'model.predicted_replica_rate': 'Predicted max per replica (events/s)',
+  'model.predicted_account_rate': 'Predicted max per account (events/s)', 'model.replicas': 'Replicas', 'model.batch_fill': 'Average batch fill',
+};
+const label = (k) => LABELS[k] || k.replace(/_/g, ' ');
+const isMs = (k) => /_ms(_|$)/.test(k);
+const show = (k, v) => isMs(k) ? fmtMs(v) : (typeof v === 'boolean' ? (v ? 'yes' : 'no') : fmt(v));
+
+function checksBlock(rep, key) {
+  const inv = rep.invariants || {};
+  const list = Object.values(inv).filter(Boolean);
+  if (!list.length) return '';
+  const failed = list.filter(r => r.status === 'FAIL');
+  const passed = list.filter(r => r.status === 'PASS' || r.status === 'WARN' || r.status === 'INFO');
+  const skipped = list.filter(r => r.status === 'SKIP');
+  const one = r => {
+    const offenders = (r.offenders || []).map(o => `<li>${esc(o.msg)}${o.agg && key >= 0 ? ` <span class="follow" data-key="${key}" data-agg="${esc(o.agg)}">follow →</span>` : ''}${o.agg ? ` <span class="muted">${esc(o.agg)}${o.v != null ? ' v' + o.v : ''}</span>` : ''}</li>`).join('');
+    const xf = r.expectedFail ? ` <span class="badge INFO" title="this run breaks it on purpose; PASS means the check caught it">control: ${esc(r.statusAsChecked)} as intended</span>` : '';
+    return `<details ${r.status === 'FAIL' ? 'open' : ''}><summary>${badge(r.status)}${xf} <b>${esc(r.id)}</b> ${esc(r.name)}${r.violations && !r.expectedFail ? ` <span class="muted">(${r.violations} violations)</span>` : ''}</summary>
+      <div class="muted">${esc(r.detail || '')}${r.note ? ' · ' + esc(r.note) : ''}</div>${offenders ? `<ol>${offenders}</ol>` : ''}</details>`;
+  };
+  return `<div class="block"><div class="blockhead">Correct? ${failed.length ? badge('FAIL') + ` ${failed.length} of ${failed.length + passed.length} checks failed` : badge('PASS') + ` all ${passed.length} checks held`}</div>
+    ${failed.map(one).join('')}
+    ${passed.length ? `<details><summary>Checks that held: ${passed.map(r => `<b>${esc(r.id)}</b> ${esc(r.name)}`).join(' · ')}</summary>${passed.map(one).join('')}</details>` : ''}
+    ${skipped.length ? `<div class="muted small">Not checked here: ${skipped.map(r => `${esc(r.id)}${r.detail ? ' (' + esc(r.detail) + ')' : ''}`).join(', ')}</div>` : ''}</div>`;
+}
+
+function speedBlock(v) {
+  const ex = v.expectations || [];
+  const why = untrusted(v);
+  const spread = (v.summary || {}).spread || {};
+  const head = why ? `<span class="badge SKIP">not judged</span> ${esc(why)}` : (ex.length ? badge(speed(v).verdict) : '<span class="muted">no speed expectations for this scenario</span>');
+  const rows = ex.map(e => {
+    const k = e.metric || e.name, s = spread[e.name] || spread[k];
+    const actual = isMs(k) ? fmtMs(e.actual) : fmt(e.actual);
+    const expected = e.kind === 'model' ? `about ${isMs(k) ? fmtMs(e.expected) : fmt(e.expected)} (the throughput model)` : esc(e.expectedText || fmt(e.expected));
+    return `<tr class="${why ? 'greyed' : ''}"><td><b>${esc(label(k))}</b>${e.why ? `<div class="muted">${esc(e.why)}</div>` : ''}</td>
+      <td>${expected}</td><td class="num">${actual}${s && s[0] !== s[1] ? ` <div class="muted">${fmt(s[0])} to ${fmt(s[1])} over the repetitions</div>` : ''}</td>
+      <td>${badge(why && e.verdict !== 'INFO' ? 'INFO' : e.verdict)}${e.note && !why ? `<div class="muted">${esc(e.note)}</div>` : ''}</td>
+      <td><details><summary class="muted">how</summary><code>${esc(e.formula || '')}</code>${e.filled ? `<div><code>${esc(e.filled)}</code></div>` : ''}${e.ratio != null ? `<div class="muted">measured / expected = ${fmt(e.ratio, 2)}</div>` : ''}</details></td></tr>`;
+  }).join('');
+  return `<div class="block"><div class="blockhead">How fast? ${head}</div>
+    ${rows ? `<table><thead><tr><th>What</th><th>Expected</th><th class="num">Measured</th><th>Verdict</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ''}</div>`;
+}
+
+function numbersBlock(v) {
+  const m = (v.summary || {}).values || {};
+  const model = (v.summary || {}).model || {};
+  const row = (k, x) => `<tr><td>${esc(label(k))}</td><td class="num">${show(k, x)}</td><td class="muted small">${esc(k)}</td></tr>`;
+  return `<details><summary>All numbers of this run</summary><table class="kv"><tbody>
+    ${Object.entries(m).map(([k, x]) => row(k, x)).join('')}
+    ${Object.entries(model).map(([k, x]) => row('model.' + k, x)).join('')}</tbody></table></details>`;
+}
+
+/** The few numbers that say whether a run went well, on one line. */
+function facts(v) {
+  const m = (v.summary || {}).values || {}, rep = firstRep(v), why = untrusted(v);
+  const nd = num(m.requests_not_delivered), c1 = ((rep.invariants || {}).C1 || {}).status;
+  const f = (cls, text) => `<span class="fact ${cls}">${text}</span>`;
+  const out = [];
+  if (nd != null) out.push(nd === 0 ? f('good', '0 requests lost') : c1 === 'PASS'
+      ? f('warnt', `${fmt(nd)} ${requestsWord(nd)} dead-lettered by the fault${deadLetteredEvents(m)}, none lost`)
+      : f('bad', `${fmt(nd)} ${requestsWord(nd)} lost`));
+  if (num(m.duplicates) != null) out.push(f(num(m.duplicates) ? 'warnt' : 'good', `${fmt(m.duplicates)} delivered twice`));
+  if (num(m.wasted_attempts) != null) out.push(f(num(m.wasted_attempts) ? 'bad' : 'good', `${fmt(m.wasted_attempts)} wasted attempts`));
+  if (num(m.e2e_latency_p99_ms) != null) out.push(f(why ? 'muted' : '', `99% delivered within ${fmtMs(m.e2e_latency_p99_ms)}`));
+  if (num(m.delivered_rate) != null) out.push(f(why ? 'muted' : '', `${fmt(m.delivered_rate)} events/s`));
+  return `<div class="facts">${out.join('')}${why ? `<span class="muted small" title="${esc(why)}">speed not judged: machine overloaded</span>` : ''}</div>`;
+}
+// Things about the test machine, not the outbox, that shaped this run: a whole-stack stall that C8
+// excused (every replica unreachable at once) and CPU limits that add up to more than Docker has.
+function environmentNotes(rep) {
+  const notes = [];
+  const c8 = ((rep || {}).invariants || {}).C8 || {};
+  const stall = num((c8.counts || {}).stallSec);
+  if (stall) {
+    const part = String(c8.detail || '').split('environment stall: ')[1] || '';
+    notes.push(`<b>Environment stall:</b> ${esc(part.replace(/ \(excused.*$/, ''))}. Every replica was unreachable at once,
+      which points at the test machine (for example the Mac swapping the Docker VM out), not the outbox. The partition
+      check (C8) excused this stretch and the settle time after it; the other checks still counted it.`);
+  }
+  const b = (rep || {}).cpuBudget || {};
+  if (b.overcommitted) {
+    notes.push(`<b>CPU over-committed:</b> the containers' CPU limits add up to ${fmt(b.limitsCpus)} CPUs, but Docker has
+      ${fmt(b.vmCpus)}. When everything is busy at once, containers wait for CPU. Give Docker more CPUs in Docker Desktop
+      (Settings, Resources).`);
+  }
+  return notes.length ? `<div class="banner">${notes.map(n => `<div class="small">${n}</div>`).join('')}</div>` : '';
+}
+
+function problemLines(rep) {
+  const failed = failedChecks(rep); if (!failed.length) return '';
+  const w = rep.windowStartMs || 0;
+  return failed.map(r => `<details class="pline"><summary><span class="badtext">✗ ${esc(checkTitle(r))}</span> <span class="muted">${esc(r.detail || '')}</span></summary>
+    ${checkWhy(r) ? `<div class="small">Expected: ${esc(checkWhy(r))}.</div>` : ''}
+    <ul class="offs">${(r.offenders || []).slice(0, 8).map(o => `<li><span class="tm">${o.t ? mmss(o.t / 1e6 - w / 1000) : ''}</span> ${esc(o.msg)}</li>`).join('')}</ul></details>`).join('');
+}
+
+const PLAYER_SRC = [];
+// A consumer-only run (S0) has no outbox: no app, no replicas, no checks. It measures one number,
+// how fast the consumer reads a preloaded topic, and the outbox scenarios are judged against it.
+function isConsumerOnly(rep) { return num(((rep || {}).metrics || {}).consumer_rate) != null; }
+function consumerOnlySection(s, v, only) {
+  const rep = firstRep(v), m = rep.metrics || {}, rate = num(m.consumer_rate);
+  const t = (k, value, cls, sub) => `<div class="tile ${cls || ''}"><div class="v">${value}</div><div class="k">${k}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  // the outbox's delivery rate in the other scenarios of this report, for comparison
+  const others = [];
+  for (const o of (D.scenarios || [])) for (const ov of (o.variants || [])) {
+    const d = num(((ov.summary || {}).values || {}).delivered_rate);
+    if (d != null) others.push({ name: o.id + (o.variants.length > 1 ? ' ' + ov.name : ''), d });
+  }
+  const best = others.sort((x, y) => y.d - x.d)[0];
+  return `<details class="variant" ${only ? 'open' : ''}><summary>${badge(v.verdict)} <b>${esc(v.name)}</b>
+      <span class="muted small">the consumer reads ${fmt(rate)} messages/s on its own</span></summary>
+    ${rep.error ? `<div class="banner bad"><b>The run did not complete:</b> <code>${esc(String(rep.error).split('\n')[0])}</code></div>` : ''}
+    <p>This scenario doesn't run the outbox. It fills the Kafka topic with ${fmt(m.messages)} messages first, then starts
+      only the consumer and times how long it takes to read them all. That is the consumer's ceiling: in every other
+      scenario, if events arrive slower than this, the consumer is not what holds them back.</p>
+    <div class="tiles">
+      ${t('messages read', `${fmt(m.received)} of ${fmt(m.messages)}`, m.completed ? 'good' : 'bad', m.completed ? 'all of them' : 'it did not finish')}
+      ${t('time taken', fmt(m.drain_seconds) + ' s')}
+      ${t('consumer ceiling', fmt(rate) + '/s', '', 'messages per second')}
+      ${best ? t('fastest outbox delivery in this report', fmt(best.d) + '/s', '', esc(best.name) + ': ' + fmt(rate / best.d, 0) + '× below the ceiling') : ''}
+    </div>
+    <p class="muted small">${best ? '' : 'Run S0 together with other scenarios to see their delivery rates next to this ceiling. '}
+      Earlier runs on this machine delivered 60 to 85 events/s through the outbox, far below the ceiling, so the
+      consumer is never the bottleneck here. Pass means the consumer read every message before the ${fmt(Number(((s.yaml || '').match(/drainTimeoutSec:\s*(\d+)/) || [])[1] || 900))} s limit.
+      There is nothing to replay: no events flow through the outbox in this scenario.</p>
+  </details>`;
+}
+
+// ------------------------------------------------------------------ clock skew panel
+// For a variant that skews a replica's clock (S19). Three pictures: the clocks themselves, what a
+// claim's deadline looks like through the skewed clock, and every reap of the run against the
+// visibility timeout. Ages and times are database time, measured by the audit trigger.
+function secOf(text) { const m = String(text || '').match(/^([+-]?\d+(?:\.\d+)?)\s*(ms|s|m)?$/); if (!m) return null;
+  const n = Number(m[1]); return m[2] === 'ms' ? n / 1000 : m[2] === 'm' ? n * 60 : n; }
+function clockPanel(s, v) {
+  const rep = firstRep(v), k = rep.skew;
+  if (!k || !(k.configured || k.clockSource)) return '';
+  const env = rep.env || {}, inv = rep.invariants || {};
+  const skew = num(k.measuredMs) != null ? k.measuredMs / 1000 : (secOf(k.configured) || 0);
+  const source = String(k.clockSource || env.CLOCK_SOURCE || 'DATABASE').toUpperCase();
+  const vis = num((inv.C21 || {}).visibilitySec) || secOf(env.PROCESSING_VISIBILITY_TIMEOUT) || 15;
+  const fg = css('--fg'), mu = css('--muted'), ln = css('--line'), bad = css('--fail'), ok = css('--pass'), info = css('--info');
+  const abs = Math.abs(skew), ahead = skew > 0, sk = `${fmt(abs, abs < 10 ? 1 : 0)} s ${ahead ? 'ahead of' : 'behind'}`;
+
+  // 1. the clocks: each replica's offset from the database, on one line
+  let clocks = [];
+  if (k.series && Object.keys(k.series).length) {
+    clocks = Object.entries(k.series).map(([n, pts]) => ({ name: String(n).replace(/^perflab-/, '').replace(/^ledger-/, ''),
+      off: (pts[pts.length - 1] || [0, 0])[1] / 1000 }));
+  } else {
+    const n = Math.max(2, num(rep.replicas) || 3), skewed = Math.max(1, num(k.instances) || 1);
+    for (let i = 0; i < n; i++) clocks.push({ name: 'instance ' + i, off: i < skewed ? skew : 0 });
+  }
+  const W = 1100, span = Math.max(25, Math.ceil((abs + 5) / 5) * 5), X = (o) => 170 + (o + span) / (2 * span) * (W - 220);
+  const rowH = 26, H1 = 40 + clocks.length * rowH;
+  let g1 = `<line x1="${X(0)}" y1="18" x2="${X(0)}" y2="${H1 - 6}" stroke="${info}" stroke-width="2"/>
+    <text x="${X(0)}" y="12" text-anchor="middle" style="fill:${info}" font-size="12">database time</text>`;
+  for (let t = -span; t <= span; t += 5) g1 += `<text x="${X(t)}" y="${H1 + 8}" text-anchor="middle" style="fill:${mu}" font-size="11">${t > 0 ? '+' : ''}${t} s</text>`;
+  clocks.forEach((c, i) => { const y = 34 + i * rowH, off = Math.abs(c.off) >= 0.5, col = off ? bad : ok;
+    g1 += `<text x="160" y="${y + 4}" text-anchor="end" style="fill:${fg}" font-size="13">${esc(c.name)}</text>
+      <line x1="${X(-span)}" y1="${y}" x2="${X(span)}" y2="${y}" stroke="${ln}"/>
+      ${off ? `<line x1="${X(0)}" y1="${y}" x2="${X(c.off)}" y2="${y}" stroke="${col}" stroke-width="3"/>` : ''}
+      <circle cx="${X(c.off)}" cy="${y}" r="6" style="fill:${col}"/>
+      <text x="${X(c.off) + (off && c.off < 0 ? -12 : 12)}" y="${y + 4}" text-anchor="${off && c.off < 0 ? 'end' : 'start'}" style="fill:${col}" font-size="12">${off ? `${fmt(Math.abs(c.off), 1)} s ${c.off > 0 ? 'ahead' : 'behind'}` : 'on time'}</text>`; });
+  const pic1 = `<svg viewBox="0 0 ${W} ${H1 + 14}" width="100%">${g1}</svg>`;
+
+  // 2. one claim seen through each clock: real deadline at vis; the skewed clock moves it by -skew
+  const T = Math.max(vis + abs + 5, 30), Y = (t) => 260 + Math.max(0, Math.min(T, t)) / T * (W - 300);
+  const seenDeadline = vis - skew;   // in real seconds after the claim
+  const bar = (y, label, sub, okUntil, color) => `<text x="250" y="${y + 6}" text-anchor="end" style="fill:${fg}" font-size="13">${label}</text>
+      <text x="250" y="${y + 21}" text-anchor="end" style="fill:${mu}" font-size="11">${sub}</text>
+      <rect x="${Y(0)}" y="${y - 8}" width="${Math.max(0, Y(okUntil) - Y(0))}" height="18" rx="3" style="fill:${ok}" opacity="0.8"/>
+      <rect x="${Y(Math.max(0, okUntil))}" y="${y - 8}" width="${Y(T) - Y(Math.max(0, okUntil))}" height="18" rx="3" style="fill:${color}" opacity="0.35"/>
+      <line x1="${Y(Math.max(0, okUntil))}" y1="${y - 12}" x2="${Y(Math.max(0, okUntil))}" y2="${y + 14}" stroke="${fg}" stroke-width="2"/>
+      <text x="${Y(Math.max(0, okUntil)) + (Y(Math.max(0, okUntil)) > W - 260 ? -6 : 6)}" y="${y + 5}" text-anchor="${Y(Math.max(0, okUntil)) > W - 260 ? 'end' : 'start'}" style="fill:${fg}" font-size="12">${okUntil <= 0 ? 'expired the moment it was claimed' : `may be taken away after ${fmt(okUntil, 0)} s`}</text>`;
+  let g2 = `<text x="${Y(0)}" y="14" text-anchor="middle" style="fill:${mu}" font-size="11">claimed</text>`;
+  for (let t = 0; t <= T; t += 5) g2 += `<text x="${Y(t)}" y="152" text-anchor="middle" style="fill:${mu}" font-size="11">${t} s</text><line x1="${Y(t)}" y1="20" x2="${Y(t)}" y2="138" stroke="${ln}" stroke-dasharray="2,3"/>`;
+  g2 += bar(42, 'the truth', `claim lasts ${fmt(vis, 0)} s`, vis, mu);
+  g2 += bar(82, `seen by the ${ahead ? 'fast' : 'slow'} clock`, `${sk} the database`, seenDeadline, seenDeadline < vis ? bad : mu);
+  g2 += bar(122, `seen by the ${source === 'LOCAL' ? 'outbox (own clock)' : 'outbox (database clock)'}`, source === 'LOCAL' ? 'used the replica’s clock' : 'asked the database', source === 'LOCAL' ? seenDeadline : vis, source === 'LOCAL' && seenDeadline < vis ? bad : mu);
+  const pic2 = `<svg viewBox="0 0 ${W} 160" width="100%">${g2}</svg>`;
+
+  // 3. the evidence: every reap of the run, by the claim's real age when it was taken away
+  // runs from before the full list was recorded: fall back to the examples the check kept
+  const c21 = inv.C21 || {}, fromExamples = !c21.points && (c21.offenders || []).length > 0;
+  const raw = c21.points || (c21.offenders || []).map(o => { const m = /claim age ([\d.]+)s/.exec(o.msg || ''); return m && o.t ? [o.t / 1000, Number(m[1])] : null; }).filter(Boolean);
+  const reaps = raw.map(p => [(p[0] - rep.windowStartMs) / 1000, p[1]]);
+  const totalReaps = num((c21.counts || {}).reaperReleases) != null ? c21.counts.reaperReleases : reaps.length;
+  const totalEarly = num((c21.counts || {}).premature);
+  const early = reaps.filter(p => p[1] < vis - 0.5).length;
+  const tMax = Math.max(10, ...reaps.map(p => p[0]), ((rep.windowEndMs || 0) - (rep.windowStartMs || 0)) / 1000);
+  const yMax = Math.max(vis * 1.6, ...reaps.map(p => p[1] * 1.1));
+  const H3 = 200, PX = (t) => 60 + Math.max(0, t) / tMax * (W - 80), PY = (a) => 20 + (1 - Math.min(a, yMax) / yMax) * (H3 - 50);
+  let g3 = `<rect x="60" y="${PY(vis)}" width="${W - 80}" height="${PY(0) - PY(vis)}" style="fill:${bad}" opacity="0.08"/>
+    <line x1="60" y1="${PY(vis)}" x2="${W - 20}" y2="${PY(vis)}" stroke="${fg}" stroke-dasharray="6,4"/>
+    <text x="${W - 24}" y="${PY(vis) - 6}" text-anchor="end" style="fill:${fg}" font-size="12">${fmt(vis, 0)} s: the earliest a claim may be taken away</text>
+    <text x="${W - 24}" y="${PY(0) - 8}" text-anchor="end" style="fill:${bad}" font-size="12">below the line = taken away too early</text>
+    <line x1="60" y1="${PY(0)}" x2="${W - 20}" y2="${PY(0)}" stroke="${ln}"/><line x1="60" y1="20" x2="60" y2="${PY(0)}" stroke="${ln}"/>
+    <text x="52" y="${PY(0) + 4}" text-anchor="end" style="fill:${mu}" font-size="11">0 s</text>
+    <text x="52" y="${PY(vis) + 4}" text-anchor="end" style="fill:${mu}" font-size="11">${fmt(vis, 0)} s</text>
+    <text x="${(W + 40) / 2}" y="${H3 - 6}" text-anchor="middle" style="fill:${mu}" font-size="11">time in the run (s)</text>
+    <text x="14" y="${(H3 - 30) / 2}" style="fill:${mu}" font-size="11" transform="rotate(-90 14 ${(H3 - 30) / 2})" text-anchor="middle">claim age</text>`;
+  for (let t = 0; t <= tMax; t += Math.max(10, Math.round(tMax / 8 / 10) * 10)) g3 += `<text x="${PX(t)}" y="${PY(0) + 14}" text-anchor="middle" style="fill:${mu}" font-size="11">${t}</text>`;
+  g3 += reaps.map(p => `<circle cx="${PX(p[0])}" cy="${PY(p[1])}" r="3.5" style="fill:${p[1] < vis - 0.5 ? bad : ok}" opacity="0.8"/>`).join('');
+  if (!reaps.length) g3 += `<text x="${(W + 40) / 2}" y="${PY(vis / 2)}" text-anchor="middle" style="fill:${ok}" font-size="14">no claim was taken away in this run</text>`;
+  const pic3 = `<svg viewBox="0 0 ${W} ${H3}" width="100%">${g3}</svg>`;
+
+  // the story in one sentence, and the numbers that back it
+  const overlaps = invCount(rep, 'C12', 'overlaps') || 0, earlyRetries = invCount(rep, 'C15', 'early') || 0;
+  const harmed = (totalEarly != null ? totalEarly : early) + overlaps + earlyRetries > 0;
+  const control = variantsOf(s).find(o => o !== v && (invCount(firstRep(o), 'C21', 'premature') || 0) > 0);
+  let story;
+  if (!ahead) story = source === 'LOCAL'
+    ? `The outbox used the replica's own clock, ${sk} the database. A slow clock can't take claims away early; it does the opposite: this replica's reaper waits ${fmt(vis + abs, 0)} s instead of ${fmt(vis, 0)} s before recovering a stuck claim, so a crashed replica's events wait longer.`
+    : `This replica's clock is ${sk} the database. Had the outbox used it, this replica's reaper would have waited ${fmt(vis + abs, 0)} s instead of ${fmt(vis, 0)} s to recover a stuck claim (late, not early). The outbox asked the database instead, so it waited the same ${fmt(vis, 0)} s as every other replica.`;
+  else if (source === 'LOCAL') story = `The outbox used the replica's own clock. Through a clock ${sk} the database, a ${fmt(vis, 0)} s claim ${seenDeadline <= 0 ? 'looks expired the moment it is made' : `looks expired after only ${fmt(seenDeadline, 0)} s`}, so this replica's reaper took claims away from replicas still working on them.`;
+  else story = `The outbox asked the database for the time, so the replica ${sk} the database still waited the full ${fmt(vis, 0)} s before taking a claim away. Had it used its own clock, every claim ${seenDeadline <= 0 ? 'would have looked expired the moment it was made' : `would have looked expired after ${fmt(seenDeadline, 0)} s`}.`;
+  const t = (key, value, cls, sub) => `<div class="tile ${cls}"><div class="v">${value}</div><div class="k">${key}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  return `<div class="clockpanel">
+    <h4>What the clock skew did</h4>
+    <p class="${harmed ? 'badtext' : ''}">${story}${v.expectFail ? ` <b>This variant is the control: it is meant to show the failure.</b>` : ''}</p>
+    <div class="cpart"><div class="ct">1. The clocks</div>${pic1}</div>
+    <div class="cpart"><div class="ct">2. One claim, seen through each clock</div>${pic2}</div>
+    <div class="cpart"><div class="ct">3. What happened: ${fromExamples ? `the first ${fmt(reaps.length)} of the ${fmt(totalReaps)} claims the reaper took away (this run kept only examples)` : 'every claim the reaper took away'}</div>${pic3}</div>
+    <div class="tiles">
+      ${t('claims taken away too early', fmt(totalEarly != null ? totalEarly : early), (totalEarly != null ? totalEarly : early) ? 'bad' : 'good', `of ${fmt(totalReaps)} taken away in all`)}
+      ${t('claims grabbed while another replica still had them', fmt(overlaps), overlaps ? 'bad' : 'good', 'the event could be sent twice')}
+      ${t('retries started too early', fmt(earlyRetries), earlyRetries ? 'bad' : 'good', 'before their back-off ended')}
+    </div>
+    ${!totalReaps && control ? `<p class="muted small">No claim was taken away here. For contrast, <b>${esc(control.name)}</b> took away ${fmt(invCount(firstRep(control), 'C21', 'premature'))} claims too early.</p>` : ''}
+  </div>`;
+}
+
+function variantSection(s, v, key, only) {
+  const rep = firstRep(v), c = correctness(v), sp = speed(v);
+  if (isConsumerOnly(rep)) return consumerOnlySection(s, v, only);
+  const bands = numberedFaults(rep).map(nf => ({ x0: nf.t0, x1: nf.t1, label: nf.n + '. ' + nf.text.replace(/<[^>]+>/g, ''), n: nf.n }));
+  const pk = PLAYER_SRC.length; PLAYER_SRC.push({ s, v });
+  const open = only || v.verdict === 'FAIL';
+  return `<details class="variant" ${open ? 'open' : ''}><summary>${badge(v.verdict)} <b>${esc(v.name)}</b>${v.expectFail ? ' <span class="badge INFO">control</span>' : ''}
+      <span class="muted small">${oneLine(v)}</span></summary>
+    ${rep.error ? `<div class="banner bad"><b>The run did not complete:</b> <code>${esc(String(rep.error).split('\n')[0])}</code></div>` : ''}
+    ${facts(v)}
+    ${problemLines(rep)}
+    ${environmentNotes(rep)}
+    ${clockPanel(s, v)}
+    ${playerHtml(pk)}
+    <div class="more">
+      <details><summary>The same story as text</summary>${storyBlock(storyFor(s, v, rep))}</details>
+      <details><summary>Charts</summary><div class="two">${mainCharts(rep, bands)}</div><div class="grid">${chartsFor(rep)}</div></details>
+      <details><summary>Speed ${untrusted(v) ? '<span class="badge SKIP">not judged</span>' : badge(sp.verdict)}</summary>${speedBlock(v)}</details>
+      <details><summary>Checks ${c.checked.length - c.failed.length}/${c.checked.length}</summary>${checksBlock(rep, rep.animation ? key : -1)}</details>
+      <details><summary>Numbers</summary>${numbersBlock(v).replace(/^<details><summary>All numbers of this run<\/summary>/, '').replace(/<\/details>$/, '')}</details>
+    </div>
+  </details>`;
+}
+
+// ------------------------------------------------------------------ flow simulation
+// Replays a run as a flow: App → Outbox → replicas → Kafka → Consumer. Box contents and dot rates
+// come from the measured time series (backlog, per-replica publish rate, throughput); replica state
+// from the partition samples and the fault log; reaps, failures and dead-letters from the trace,
+// which records every one of them. The caption above shows the moment the run is at.
+const PLAYERS = [];
+function playerHtml(key) {
+  return `<div class="player" data-player="${key}">
+    <div class="caption" id="pl${key}-cap">&nbsp;</div>
+    <canvas id="pl${key}-cv" class="flow"></canvas>
+    <div class="pctl">
+      <button id="pl${key}-play" class="pbtn">▶ Play</button>
+      <span id="pl${key}-clock" class="clock">0:00</span>
+      <div class="tl"><canvas id="pl${key}-tl" class="tlc"></canvas><input id="pl${key}-scrub" type="range" min="0" max="1000" value="0"></div>
+      <select id="pl${key}-speed" title="playback speed"></select>
+      <label class="small muted"><input type="checkbox" id="pl${key}-stop" checked> pause at each moment</label>
+    </div>
+    <div class="legend small" id="pl${key}-legend"></div>
+  </div>`;
+}
+
+function makePlayer(key, s, v) {
+  const rep = firstRep(v);
+  const cv = $(`pl${key}-cv`), tl = $(`pl${key}-tl`);
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1, W = 1200, H = 400;
+  cv.width = W * dpr; cv.height = H * dpr; cv.getContext('2d').scale(dpr, dpr);
+  tl.width = 1000 * dpr; tl.height = 46 * dpr; tl.getContext('2d').scale(dpr, dpr);
+  const ctx = cv.getContext('2d'), tctx = tl.getContext('2d');
+  const w = rep.windowStartMs || 0;
+  const C = { fg: css('--fg'), muted: css('--muted'), line: css('--line'), panel: css('--panel'), bg: css('--bg'),
+    pass: css('--pass'), fail: css('--fail'), warn: css('--warn'), info: css('--info'), s1: css('--s1'), s2: css('--s2'), skip: css('--skip') };
+
+  // ---- data
+  const names = {};
+  for (const [h, n] of Object.entries(rep.nodeNames || {})) names[String(h).slice(0, 12)] = short(n);
+  for (const f of rep.faults || []) {
+    if (f.container && f.target) names[String(f.container).slice(0, 12)] = short(f.target);
+    for (const r of (f.removed || [])) if (r.container && r.name) names[String(r.container).slice(0, 12)] = short(r.name);
+  }
+  const hostName = (h) => names[String(h).slice(0, 12)] || (/^[0-9a-f]{12,}$/.test(String(h)) ? 'replica ' + String(h).slice(0, 6) : String(h));
+  const animNodes = (rep.animation || {}).nodes || [];
+  const nodeName = (i) => hostName(animNodes[i] == null ? i : animNodes[i]);
+  const parts = {}; for (const [n, p] of Object.entries(rep.partitions || {})) parts[short(n)] = p;
+  const rates = {};
+  for (const [h, p] of Object.entries(rep.perReplicaSeries || {})) { const n = hostName(h); (rates[n] = rates[n] || []).push(p); }
+  let reps = Object.keys(parts);
+  for (const n of Object.keys(rates)) if (!reps.includes(n)) reps.push(n);
+  const claimsAt = {};
+  for (const e of ((rep.animation || {}).events || [])) if (e[1] === 'CLAIM_BATCH') { const n = nodeName(e[2]); (claimsAt[n] = claimsAt[n] || []).push(e[0] / 1000); }
+  for (const n of Object.keys(claimsAt)) { claimsAt[n].sort((a, b) => a - b); if (!reps.includes(n)) reps.push(n); }
+  reps = reps.filter(n => !/consumer|kafka|postgres|nginx|toxiproxy/.test(n)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const countIn = (arr, a, b) => { if (!arr) return 0; let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < a) lo = m + 1; else hi = m; }
+    let n = 0; for (let i = lo; i < arr.length && arr[i] <= b; i++) n++; return n; };
+  const faults = numberedFaults(rep);
+  const story = storyFor(s, v, rep);
+  const ev = ((rep.animation || {}).events || []).filter(e => ['CLAIM_BATCH', 'REAPED', 'MARK_FAILED', 'HANDLER_FAILED', 'HANDLER_TIMEOUT', 'MARK_RETRY', 'GAP'].includes(e[1]))
+    .map(e => ({ t: e[0] / 1000, ph: e[1], node: e[2] })).sort((a, b) => a.t - b.t);
+  const tp = rep.throughput, tpOff = tp ? ((tp.t0 || w) - w) / 1000 : 0;
+  let bl = rep.backlog || [];
+  if (!bl.length && tp && (tp.committed || tp.sent)) {
+    let inSum = 0, outSum = 0; const ins = tp.committed || tp.sent;
+    bl = ins.map((x, i) => { inSum += x || 0; outSum += (tp.delivered || [])[i] || 0; return [i + tpOff, Math.max(0, inSum - outSum), 0, 0, outSum, 0, 0]; });
+  }
+  const lastT = Math.max(1, bl.length ? bl[bl.length - 1][0] : 0, tp ? tpOff + (tp.delivered || []).length : 0, ...story.map(i => i.t));
+  const firstT = Math.min(0, bl.length ? bl[0][0] : 0);
+  const dur = lastT - firstT;
+
+  function interp(rows, t, col) {
+    if (!rows.length) return 0;
+    let lo = 0, hi = rows.length - 1;
+    if (t <= rows[0][0]) return rows[0][col] || 0;
+    if (t >= rows[hi][0]) return rows[hi][col] || 0;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rows[m][0] <= t) lo = m; else hi = m; }
+    const a = rows[lo], b = rows[hi], k = (t - a[0]) / ((b[0] - a[0]) || 1);
+    return (a[col] || 0) + ((b[col] || 0) - (a[col] || 0)) * k;
+  }
+  const tpAt = (arr, t) => { if (!arr) return 0; const i = Math.floor(t - tpOff); return i >= 0 && i < arr.length ? (arr[i] || 0) : 0; };
+  // smoothed rates read better than per-second jumps
+  const sm = (arr) => arr ? smooth(arr, 3) : null;
+  const sent = sm(tp && (tp.committed || tp.sent)), deliv = sm(tp && tp.delivered);
+  const measured = Object.keys(rates).length > 0;
+  const rateOf = (n, t) => {
+    if (measured) return (rates[n] || []).reduce((sum, p) => sum + interp(p, t, 1), 0);
+    const mine = countIn(claimsAt[n], t - 5, t), all = reps.reduce((x, r) => x + countIn(claimsAt[r], t - 5, t), 0);
+    return all ? (deliv ? tpAt(deliv, t) : 0) * mine / all : 0;
+  };
+  const busy = (n, t) => rateOf(n, t) > 0.05 || countIn(claimsAt[n], t - 5, t) > 0;
+  const maxRate = Math.max(1, ...(sent || [0]), ...(deliv || [0]));
+  const perDot = Math.max(1, Math.ceil(maxRate / 18));
+
+  function replicaState(n, t) {
+    for (const f of faults) if ((f.f.type === 'stop' || f.f.type === 'kill') && short(f.f.target) === n && t >= f.t0 && (f.t1 == null || t < f.t1))
+      return { k: 'down', label: f.f.type === 'kill' ? 'killed' : 'stopping / stopped' };
+    const p = parts[n];
+    if (p && p.length) {
+      if (t < p[0][0] - 1) return { k: 'off', label: 'not started' };
+      let last = null; for (const x of p) { if (x[0] <= t) last = x; else break; }
+      if (!last) return { k: 'off', label: 'starting' };
+      if (t - last[0] > 5) return { k: 'off', label: 'gone' };
+      if (last[1] === -2 && busy(n, t)) {
+        let good = null; for (const x of p) { if (x[0] > t) break; if (x[1] >= 0) good = x; }
+        return { k: 'up', label: good ? `partitions ${good[1]}–${good[2]}` : 'running' };
+      }
+      if (last[1] === -2 && !p.some(x => x[0] <= t && x[1] !== -2)) return { k: 'off', label: 'starting…' };
+      if (last[1] === -2) {
+        const back = faults.find(f => (f.f.type === 'stop' || f.f.type === 'kill') && short(f.f.target) === n && f.t1 != null && t >= f.t1 && t - f.t1 < 120);
+        return back ? { k: 'off', label: 'restarting…' } : { k: 'down', label: 'not responding' };
+      }
+      if (last[1] < 0) return { k: 'idle', label: 'no partitions' };
+      return { k: 'up', label: `partitions ${last[1]}–${last[2]}` };
+    }
+    return { k: 'up', label: 'running' };
+  }
+  const linkDown = (target, t) => faults.find(f => (f.f.type === 'cut' || f.f.type === 'toxic') && short(f.f.target) === target && t >= f.t0 && (f.t1 == null || t < f.t1));
+
+  // ---- layout
+  const BOX = { app: [20, 150, 130, 100], outbox: [230, 70, 230, 260], kafka: [890, 140, 130, 120], consumer: [1060, 140, 125, 120] };
+  const rx = 560, rw = 230, top = 20, avail = H - 40;
+  const rh = Math.min(74, avail / Math.max(1, reps.length) - 10);
+  const rbox = (i) => [rx, top + i * (avail / Math.max(1, reps.length)) + (avail / Math.max(1, reps.length) - rh) / 2, rw, rh];
+  const mid = (b, side) => side === 'r' ? [b[0] + b[2], b[1] + b[3] / 2] : side === 'l' ? [b[0], b[1] + b[3] / 2] : [b[0] + b[2] / 2, b[1] + b[3] / 2];
+  const trayPt = [BOX.outbox[0] + BOX.outbox[2] / 2, BOX.outbox[1] + BOX.outbox[3] - 22];
+
+  // ---- state
+  let t = firstT, playing = false, speed = 1, lastWall = performance.now(), dots = [], acc = {}, flash = {}, idx = 0, si = 0;
+  let reaped = 0, deadLettered = 0, sendFailed = 0, caption = null, captionUntil = 0, pauseUntil = 0;
+  const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120];
+  const sel = $(`pl${key}-speed`);
+  const auto = SPEEDS.find(x => dur / x <= 75) || 120;
+  sel.innerHTML = SPEEDS.map(x => `<option value="${x}" ${x === auto ? 'selected' : ''}>${x}× speed</option>`).join('');
+  speed = auto;
+
+  function seek(to) {
+    t = Math.max(firstT, Math.min(lastT, to)); dots = []; acc = {}; flash = {};
+    reaped = deadLettered = sendFailed = 0; idx = 0;
+    while (idx < ev.length && ev[idx].t <= t) { const e = ev[idx++]; if (e.ph === 'REAPED') reaped++; if (e.ph === 'MARK_FAILED') deadLettered++; if (e.ph === 'HANDLER_FAILED' || e.ph === 'HANDLER_TIMEOUT') sendFailed++; }
+    si = 0; while (si < story.length && story[si].t <= t) si++;
+    caption = si > 0 ? story[si - 1] : null; captionUntil = 0;
+    showCaption();
+  }
+  function showCaption() {
+    const el = $(`pl${key}-cap`);
+    if (!caption) { el.innerHTML = `<span class="muted">Press play. Dots are events (1 dot ≈ ${perDot} event${perDot > 1 ? 's' : ''}) moving from the app to the consumer.</span>`; return; }
+    el.innerHTML = `<span class="tm">${mmss(caption.t)}</span><span class="dot ${caption.kind}">${caption.n || ''}</span><span>${caption.html}${caption.sub ? `<div class="sub">${caption.sub}</div>` : ''}</span>`;
+  }
+
+  function spawn(path, color, opts) { if (dots.length < 900) dots.push(Object.assign({ path, color, born: performance.now() }, opts || {})); }
+  const SEG_MS = 650;
+
+  function step(dtWall) {
+    if (performance.now() < pauseUntil) return;
+    const dt = dtWall * speed, t1 = Math.min(lastT, t + dt);
+    // dots at the measured rates
+    const add = (k, rate, fn) => { acc[k] = (acc[k] || 0) + rate * (t1 - t) / perDot; let n = 0; while (acc[k] >= 1 && n++ < 8) { acc[k] -= 1; fn(); } if (acc[k] > 8) acc[k] = 0; };
+    if (sent) add('in', tpAt(sent, t), () => spawn([mid(BOX.app, 'r'), mid(BOX.outbox, 'l')], C.s1));
+    reps.forEach((n, i) => { const st = replicaState(n, t); if (st.k === 'up' || st.k === 'idle') add('r' + i, rateOf(n, t), () =>
+      spawn([mid(BOX.outbox, 'r'), mid(rbox(i), 'l'), mid(rbox(i), 'r'), mid(BOX.kafka, 'l')], C.s1, { hold: 1 })); });
+    if (deliv) add('out', tpAt(deliv, t), () => spawn([mid(BOX.kafka, 'r'), mid(BOX.consumer, 'l')], C.s2));
+    // traced moments
+    while (idx < ev.length && ev[idx].t <= t1) {
+      const e = ev[idx++], i = reps.indexOf(nodeName(e.node)), b = i >= 0 ? rbox(i) : null;
+      if (e.ph === 'CLAIM_BATCH' && i >= 0) flash[i] = performance.now();
+      else if (e.ph === 'REAPED') { reaped++; if (b) spawn([mid(b, 'l'), mid(BOX.outbox, 'r')], C.fail, { big: 1 }); }
+      else if (e.ph === 'MARK_FAILED') { deadLettered++; if (b) spawn([mid(b, 'l'), trayPt], C.fail, { big: 1 }); }
+      else if ((e.ph === 'HANDLER_FAILED' || e.ph === 'HANDLER_TIMEOUT') && b) { sendFailed++; spawn([mid(b, 'r'), [(b[0] + b[2] + BOX.kafka[0]) / 2, mid(b, 'r')[1]]], C.warn, { pop: 1 }); }
+    }
+    t = t1;
+    while (si < story.length && story[si].t <= t) {
+      caption = story[si++]; captionUntil = performance.now() + 4000; showCaption();
+      if ($(`pl${key}-stop`).checked && (caption.n || caption.kind === 'bad')) pauseUntil = performance.now() + 2200;
+    }
+    if (t >= lastT) { playing = false; $(`pl${key}-play`).textContent = '↻ Replay'; }
+  }
+
+  // ---- drawing
+  function box(b, title, lines, state) {
+    const [x, y, bw, bh] = b;
+    const border = state === 'down' ? C.fail : state === 'off' ? C.line : state === 'warn' ? C.warn : C.line;
+    ctx.globalAlpha = state === 'off' ? 0.4 : 1;
+    ctx.fillStyle = C.panel; ctx.strokeStyle = border; ctx.lineWidth = state === 'down' || state === 'warn' ? 2.5 : 1;
+    ctx.beginPath(); ctx.roundRect(x, y, bw, bh, 10); ctx.fill(); ctx.stroke();
+    if (state === 'down') { ctx.fillStyle = 'rgba(248,81,73,0.12)'; ctx.fill(); }
+    ctx.fillStyle = C.fg; ctx.font = '600 13px -apple-system, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(title, x + bw / 2, y + 18);
+    lines.forEach((l, k) => { let size = l.big ? 22 : 12;
+      do { ctx.font = `${l.big ? '700 ' : ''}${size}px -apple-system, sans-serif`; } while (ctx.measureText(l.text).width > bw - 12 && --size > 9);
+      ctx.fillStyle = l.c || C.muted; ctx.fillText(l.text, x + bw / 2, y + (l.y != null ? l.y : 38 + k * 16)); });
+    ctx.globalAlpha = 1; ctx.textAlign = 'left';
+  }
+  function arrow(a, b, color, dashed) {
+    ctx.strokeStyle = color || C.line; ctx.lineWidth = 1.5; ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  function at(path, f) {
+    const n = path.length - 1, x = Math.min(n - 1e-9, f * n), k = Math.floor(x), r = x - k;
+    return [path[k][0] + (path[k + 1][0] - path[k][0]) * r, path[k][1] + (path[k + 1][1] - path[k][1]) * r];
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    const pending = interp(bl, t, 1), processing = interp(bl, t, 2), failed = interp(bl, t, 3), published = interp(bl, t, 4), lag = interp(bl, t, 6);
+    const kafkaCut = linkDown('kafka', t), pgCut = linkDown('postgres', t);
+    // arrows
+    arrow(mid(BOX.app, 'r'), mid(BOX.outbox, 'l'));
+    reps.forEach((n, i) => { const b = rbox(i); arrow(mid(BOX.outbox, 'r'), mid(b, 'l'));
+      arrow(mid(b, 'r'), mid(BOX.kafka, 'l'), kafkaCut ? C.fail : null, !!kafkaCut); });
+    arrow(mid(BOX.kafka, 'r'), mid(BOX.consumer, 'l'));
+    if (kafkaCut) { ctx.fillStyle = C.fail; ctx.font = '700 20px sans-serif'; ctx.fillText('✂', 820, H / 2 + 6);
+      ctx.font = '600 12px sans-serif'; ctx.fillText(kafkaCut.f.type === 'cut' ? 'link cut' : 'link degraded', 800, H / 2 + 26); }
+    // boxes
+    const inRate = sent ? tpAt(sent, t) : 0;
+    box(BOX.app, 'App', [{ text: `${fmt(inRate, inRate < 10 ? 1 : 0)} events/s`, big: 1, c: C.fg, y: 52 }, { text: 'committed with', y: 72 }, { text: 'their transaction', y: 86 }], '');
+    const ob = BOX.outbox;
+    box(ob, 'Outbox table', [{ text: fmt(Math.round(pending)), big: 1, c: pending > 0 ? C.s1 : C.fg, y: 56 }, { text: 'waiting (PENDING)', y: 74 },
+      { text: `${fmt(Math.round(processing))} claimed, being sent`, y: 100 }, { text: reaped ? `↺ ${fmt(reaped)} put back by the reaper` : '', c: C.fail, y: 124 },
+      { text: `${fmt(Math.round(published))} published so far`, y: 148 }], pgCut ? 'down' : '');
+    // waiting bar
+    const peak = Math.max(1, ...bl.map(b => (b[1] || 0)));
+    ctx.fillStyle = C.s1; ctx.globalAlpha = 0.25; ctx.fillRect(ob[0] + 14, ob[1] + 160, (ob[2] - 28) * Math.min(1, pending / peak), 10); ctx.globalAlpha = 1;
+    ctx.strokeStyle = C.line; ctx.strokeRect(ob[0] + 14, ob[1] + 160, ob[2] - 28, 10);
+    // dead-letter tray
+    ctx.fillStyle = failed > 0 ? 'rgba(248,81,73,0.15)' : 'transparent'; ctx.strokeStyle = failed > 0 ? C.fail : C.line;
+    ctx.beginPath(); ctx.roundRect(ob[0] + 14, ob[1] + ob[3] - 40, ob[2] - 28, 30, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = failed > 0 ? C.fail : C.muted; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(`dead-lettered (FAILED): ${fmt(Math.round(failed))}`, ob[0] + ob[2] / 2, ob[1] + ob[3] - 21); ctx.textAlign = 'left';
+    reps.forEach((n, i) => {
+      const st = replicaState(n, t), r = rateOf(n, t), b = rbox(i);
+      const fl = flash[i] && performance.now() - flash[i] < 350;
+      box(b, n, [{ text: st.k === 'up' || st.k === 'idle' ? `${fmt(r, 1)} events/s` : st.label, c: st.k === 'down' ? C.fail : st.k === 'up' ? C.fg : C.muted, y: rh > 50 ? 38 : 34 },
+        ...(rh > 50 ? [{ text: st.k === 'up' || st.k === 'idle' ? st.label : '', y: 54 }] : [])], st.k === 'down' ? 'down' : st.k === 'off' ? 'off' : '');
+      if (fl) { ctx.strokeStyle = C.info; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(b[0] - 3, b[1] - 3, b[2] + 6, b[3] + 6, 12); ctx.stroke(); }
+    });
+    box(BOX.kafka, 'Kafka', [{ text: kafkaCut ? 'unreachable' : 'up', big: 1, c: kafkaCut ? C.fail : C.pass, y: 56 },
+      { text: lag > 0 ? `${fmt(Math.round(lag))} not yet consumed` : '', y: 80 }, { text: sendFailed ? `✗ ${fmt(sendFailed)} sends failed` : '', c: C.warn, y: 100 }], kafkaCut ? 'down' : '');
+    box(BOX.consumer, 'Consumer', [{ text: (() => { const r = deliv ? tpAt(deliv, t) : 0; return fmt(r, r < 10 ? 1 : 0); })() + '/s', big: 1, c: C.fg, y: 56 }, { text: 'received', y: 76 }], '');
+    // dots
+    const now = performance.now();
+    dots = dots.filter(d => {
+      const life = (d.path.length - 1) * SEG_MS * (d.hold ? 1.15 : 1);
+      const f = (now - d.born) / life;
+      if (f >= 1) return false;
+      const [x, y] = at(d.path, d.pop ? Math.min(1, f * 1.4) : f);
+      ctx.fillStyle = d.color; ctx.globalAlpha = d.pop && f > 0.7 ? (1 - f) / 0.3 : 0.9;
+      ctx.beginPath(); ctx.arc(x, y, d.big ? 5 : 3.2, 0, 7); ctx.fill();
+      if (d.pop && f > 0.7) { ctx.fillStyle = C.warn; ctx.font = '700 14px sans-serif'; ctx.fillText('✗', x - 4, y + 5); }
+      ctx.globalAlpha = 1; return true;
+    });
+    $(`pl${key}-clock`).textContent = `${mmss(t)} / ${mmss(lastT)}`;
+    $(`pl${key}-scrub`).value = Math.round((t - firstT) / dur * 1000);
+    drawTimeline();
+  }
+  function drawTimeline() {
+    const TW = 1000, TH = 46, sx = (x) => (x - firstT) / dur * TW;
+    tctx.clearRect(0, 0, TW, TH);
+    const peak = Math.max(1, ...bl.map(b => (b[1] || 0) + (b[2] || 0)));
+    tctx.fillStyle = C.s1; tctx.globalAlpha = 0.25; tctx.beginPath(); tctx.moveTo(sx(firstT), TH);
+    for (const b of bl) tctx.lineTo(sx(b[0]), TH - ((b[1] || 0) + (b[2] || 0)) / peak * (TH - 12));
+    tctx.lineTo(sx(lastT), TH); tctx.fill(); tctx.globalAlpha = 1;
+    for (const f of faults) { tctx.fillStyle = 'rgba(210,153,34,0.25)'; tctx.fillRect(sx(f.t0), 0, Math.max(2, f.t1 == null ? 2 : sx(f.t1) - sx(f.t0)), TH);
+      tctx.fillStyle = C.warn; tctx.font = '700 11px sans-serif'; tctx.fillText(String(f.n), sx(f.t0) + 2, 11); }
+    for (const i of story) if (i.kind === 'bad') { tctx.fillStyle = C.fail; tctx.fillRect(sx(i.t) - 1, 0, 3, TH); }
+    tctx.fillStyle = C.fg; tctx.fillRect(sx(t) - 1, 0, 2, TH);
+  }
+
+  $(`pl${key}-legend`).innerHTML = `<span><i style="background:${C.s1}"></i>events (1 dot ≈ ${perDot})</span>
+    <span><i style="background:${C.fail}"></i>reaped back to the outbox, or dead-lettered</span><span style="color:${C.warn}">✗ a send to Kafka failed</span>
+    <span><i style="background:${C.info}"></i>replica outline flashes: it claimed a batch</span><span>timeline: shaded = events waiting · numbers = faults · red = a check broke</span>`;
+  $(`pl${key}-play`).onclick = () => { if (t >= lastT) seek(firstT); playing = !playing; pauseUntil = 0; $(`pl${key}-play`).textContent = playing ? '⏸ Pause' : '▶ Play'; lastWall = performance.now(); kick(); };
+  $(`pl${key}-scrub`).oninput = (e) => { seek(firstT + e.target.value / 1000 * dur); draw(); };
+  sel.onchange = (e) => { speed = +e.target.value; };
+  let running = false;
+  function frame(now) {
+    const dt = Math.min(0.1, (now - lastWall) / 1000); lastWall = now;
+    if (playing) step(dt);
+    draw();
+    if (playing || dots.length) requestAnimationFrame(frame); else running = false;
+  }
+  function kick() { if (!running) { running = true; lastWall = performance.now(); requestAnimationFrame(frame); } }
+  seek(firstT); draw();
+  PLAYERS[key] = { seek: (x) => { seek(x); draw(); }, play: () => { if (!playing) $(`pl${key}-play`).click(); } };
+}
+
+// Build a player when its run is opened (and for the ones open from the start).
+function initPlayers() {
+  document.querySelectorAll('details.variant').forEach(d => {
+    const go = () => { const el = d.querySelector('.player'); if (el && !el.dataset.ready) { el.dataset.ready = '1'; const k = +el.dataset.player; makePlayer(k, PLAYER_SRC[k].s, PLAYER_SRC[k].v); } };
+    if (d.open) go();
+    d.addEventListener('toggle', () => { if (d.open) go(); });
+  });
+}
+
+const animSources = [];
+(function scenarioSections() {
+  const parts = ['<h2>Scenarios</h2>'];
+  for (const s of scenarios) {
+    const what = plainWhat(s.proves);
+    parts.push(`<h3 id="sc-${esc(s.id)}">${badge(s.verdict)} ${esc(s.id)} · ${esc(s.name)}</h3>
+      ${what.length ? `<ul class="what">${what.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      <div class="muted small">findings ${esc((s.findings || []).join(', '))} · audit trigger ${s.audit ? 'on' : 'off'}${s.scaleNote ? ' · ' + esc(s.scaleNote) : ''}</div>
+      ${s.skipped ? `<p>${badge('SKIP')} not run: ${esc(s.skipped)}</p>` : ''}`);
+    const skewTable = skewSummary(s); if (skewTable) parts.push(skewTable);
+    if (s.comparison) {
+      parts.push(`<table><thead><tr><th>Outbox version</th><th>Result</th></tr></thead><tbody>${s.comparison.map(c => `<tr><td>${esc(c.version)}</td><td>${c.buildable === false ? `<span class="badge WARN">not buildable</span> <span class="muted">${esc(c.error)}</span>` : (c.runs || []).map(r => `${esc(r.id)} ${badge(r.verdict)}`).join(' ')}</td></tr>`).join('')}</tbody></table>
+        <p class="muted">${esc(s.note || '')}</p>`);
+    }
+    const vs = variantsOf(s);
+    for (const v of vs) {
+      const rep = firstRep(v);
+      const key = animSources.length;
+      if (rep.animation) animSources.push({ label: `${s.id} · ${v.name}`, rep });
+      parts.push(variantSection(s, v, key, vs.length === 1));
+    }
+  }
+  $('scenarios').innerHTML = parts.join('');
+  initPlayers();
+})();
+
+// ------------------------------------------------------------------ traceability, environment, appendix
+$('traceability').innerHTML = `<h2>Findings traceability</h2><table><thead><tr><th>Finding</th><th>What</th><th>Change</th><th>Proven by</th><th>Check</th><th>This run</th></tr></thead><tbody>
+  ${(D.traceability || []).map(r => `<tr><td><b>${esc(r.finding)}</b></td><td>${esc(r.summary)}</td><td>${esc(r.change)}</td><td>${esc(r.provenBy)}</td><td>${esc(r.check)}</td>
+    <td>${['PASS','WARN','FAIL','INFO'].includes(r.status) ? badge(r.status) : `<span class="muted">${esc(r.status)}</span>`} <span class="muted">${esc((r.runs || []).join(', '))}</span></td></tr>`).join('')}
+  </tbody></table>`;
+
+$('environment').innerHTML = `<h2>Environment</h2><table class="kv"><tbody>${Object.entries(D.environment || {}).map(([k, v]) =>
+  `<tr><td>${esc(k)}</td><td>${typeof v === 'object' ? (Array.isArray(v) ? v.map(esc).join('<br>') : Object.entries(v).map(([a, b]) => `${esc(a)}: ${esc(b)}`).join('<br>')) : esc(v)}</td></tr>`).join('')}</tbody></table>`;
+
+(function appendix() {
+  const parts = ['<h2>Appendix</h2>'];
+  for (const s of scenarios) for (const v of variantsOf(s)) {
+    const rep = firstRep(v); const a = rep.appendix; if (!a && !s.yaml) continue;
+    parts.push(`<h3>${esc(s.id)} · ${esc(v.name)}</h3>`);
+    if (a && a.topStatements) parts.push(`<details><summary>Top SQL (pg_stat_statements)</summary><table><thead><tr><th class="num">Calls</th><th class="num">Total ms</th><th class="num">Mean ms</th><th class="num">Rows</th><th>Query</th></tr></thead><tbody>
+      ${a.topStatements.map(r => `<tr><td class="num">${fmt(r.calls)}</td><td class="num">${fmt(r.total_ms)}</td><td class="num">${fmt(r.mean_ms, 3)}</td><td class="num">${fmt(r.rows)}</td><td><code>${esc(r.query)}</code></td></tr>`).join('')}</tbody></table></details>`);
+    if (a && a.claimPlan) parts.push(`<details><summary>Claim query plan (EXPLAIN ANALYZE, BUFFERS)</summary>${a.claimPlanSource ? `<p class="muted">${esc(a.claimPlanSource)}</p>` : ''}<pre>${esc(a.claimPlan)}</pre></details>`);
+    if (a && a.cleanupPlan) parts.push(`<details><summary>Cleanup query plan (checks the L6 index)</summary><pre>${esc(a.cleanupPlan)}</pre></details>`);
+    if (a && a.tableSizes) parts.push(`<details><summary>Table sizes</summary><table>${a.tableSizes.map(r => `<tr><td>${esc(r.relname)}</td><td class="num">${fmt(r.n_live_tup)}</td><td>${esc(r.size)}</td></tr>`).join('')}</table></details>`);
+    if (a && a.jfr) parts.push(`<details><summary>JFR recordings (${a.jfr.length})</summary><p class="muted">Open with JDK Mission Control or <code>jfr summary</code>.</p><ul>${a.jfr.map(j => `<li><code>${esc(j.file)}</code> ${fmt(j.bytes / 1e6, 1)} MB</li>`).join('')}</ul></details>`);
+    if (rep.trace) parts.push(`<details><summary>Trace statistics and clocks</summary><pre>${esc(JSON.stringify({ trace: rep.trace, clocks: rep.clocks }, null, 2))}</pre></details>`);
+    if (s.yaml) parts.push(`<details><summary>Scenario YAML</summary><pre>${esc(s.yaml)}</pre></details>`);
+  }
+  $('appendix').innerHTML = parts.join('');
+})();
+
+// ------------------------------------------------------------------ follow the events
+// The trace (times in ms from the start of the measured window) records every step of a sample of
+// accounts, plus each replica's claims. Two views: what every replica did over the whole run, and
+// the life of each event of one account, with a plain log underneath.
+(function journeys() {
+  const sec = $('animation');
+  if (!animSources.length) { sec.innerHTML = '<h2>Follow the events</h2><p class="muted">No traced run in this report.</p>'; return; }
+  sec.innerHTML = `<h2>Follow one account</h2><details><summary>Every step of one sampled account, and what each replica did</summary>
+    <p class="muted">The trace records every step of a sample of accounts (${esc(String((D.environment || {}).traceSample || '1%'))} by default) and every claim each replica made.
+    Pick a run, then an account. Accounts that broke a check come first, then the ones that saw retries, reaps or dead-letters.</p>
+    <div class="controls"><label>Run <select id="j-run">${animSources.map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join('')}</select></label>
+      <label>Account <select id="j-acc"></select></label></div>
+    <h4>What each replica did</h4><div id="j-fleet"></div>
+    <h4>The events of one account</h4><div id="j-gantt"></div><div id="j-log"></div></details>`;
+
+  const STEP = {
+    PUBLISH_COMMITTED: 'the app committed it to the outbox', CLAIMED: 'claimed by {n}', HANDLER_START: '{n} starts sending it to Kafka',
+    DELIVERED: 'Kafka accepted it', MARK_PUBLISHED: '{n} marked it PUBLISHED', RECEIVED: 'the consumer received it',
+    HANDLER_FAILED: 'sending failed on {n}', HANDLER_TIMEOUT: 'sending timed out on {n}', HANDLER_HANG: 'the handler hung on {n}',
+    MARK_RETRY: 'retry scheduled: back to PENDING after a backoff', MARK_FAILED: 'gave up: dead-lettered as FAILED',
+    REAPED: 'its claim expired: the reaper on {n} put it back to PENDING',
+    MARK_SKIPPED: '{n} finished, but the row had been taken over meanwhile: its result was discarded',
+    GAP: 'the consumer noticed a gap: earlier versions were dead-lettered', DUPLICATE: 'the consumer received it again (duplicate)',
+  };
+  const SEG = { wait: ['waiting in the outbox', css('--skip')], claimed: ['claimed, waiting its turn in the batch', 'rgba(88,166,255,0.45)'],
+    sending: ['being sent to Kafka', css('--s1')], transit: ['on its way to the consumer', css('--s2')], backoff: ['waiting for a retry', css('--warn')] };
+  const MARK = { HANDLER_FAILED: ['✗', css('--warn')], HANDLER_TIMEOUT: ['✗', css('--warn')], HANDLER_HANG: ['✗', css('--warn')],
+    REAPED: ['◆', css('--fail')], MARK_FAILED: ['■', css('--fail')], GAP: ['▲', css('--fail')], DUPLICATE: ['●', css('--warn')], MARK_SKIPPED: ['○', css('--muted')] };
+  let src, ev, nameOf, faults, byAcc, accounts;
+
+  function nodeNamer(rep) {
+    const m = {};
+    for (const [h, n] of Object.entries(rep.nodeNames || {})) m[String(h).slice(0, 12)] = short(n);
+    for (const f of rep.faults || []) {
+      if (f.container && f.target) m[String(f.container).slice(0, 12)] = short(f.target);
+      for (const r of (f.removed || [])) if (r.container && r.name) m[String(r.container).slice(0, 12)] = short(r.name);
+    }
+    const nodes = (rep.animation || {}).nodes || [];
+    return (i) => { const h = String(nodes[i] == null ? i : nodes[i]); return m[h.slice(0, 12)] || 'replica ' + h.slice(0, 6); };
+  }
+
+  function load(i) {
+    src = animSources[i]; const rep = src.rep;
+    ev = (rep.animation.events || []).map(e => ({ t: e[0] / 1000, ph: e[1], node: e[2], agg: e[3], v: e[4], batch: e[5] }));
+    nameOf = nodeNamer(rep);
+    faults = numberedFaults(rep);
+    byAcc = new Map();
+    for (const e of ev) if (e.agg) { if (!byAcc.has(e.agg)) byAcc.set(e.agg, []); byAcc.get(e.agg).push(e); }
+    const flagged = new Map();
+    for (const r of Object.values(rep.invariants || {})) for (const o of (r.offenders || [])) if (o.agg && r.status === 'FAIL') flagged.set(o.agg, r.id);
+    accounts = [...byAcc.entries()].map(([agg, list]) => {
+      const c = (ph) => list.filter(e => e.ph === ph).length;
+      const tags = [];
+      if (flagged.has(agg)) tags.push('broke ' + flagged.get(agg));
+      if (c('REAPED')) tags.push(c('REAPED') + ' reaped');
+      if (c('MARK_RETRY')) tags.push(c('MARK_RETRY') + ' retried');
+      if (c('MARK_FAILED')) tags.push(c('MARK_FAILED') + ' dead-lettered');
+      if (c('DUPLICATE')) tags.push(c('DUPLICATE') + ' duplicate');
+      const versions = new Set(list.filter(e => e.v).map(e => e.v)).size;
+      // a flagged account whose whole story is traced first; one seen only through a reap is less telling
+      const told = list.length >= 3;
+      return { agg, list, tags, versions, score: told ? (flagged.has(agg) ? 1e7 : 0) + tags.length * 1e5 + list.length : (flagged.has(agg) ? 2 : 0) + list.length };
+    }).sort((a, b) => b.score - a.score).slice(0, 400);
+    $('j-acc').innerHTML = accounts.map((a, k) => `<option value="${k}">${esc(a.agg.slice(0, 8))} · ${a.versions} event(s)${a.tags.length ? ' · ' + esc(a.tags.join(', ')) : ''}</option>`).join('')
+      || '<option>no sampled account in this run</option>';
+    drawFleet();
+    showAccount(0);
+  }
+
+  function axis(x0, x1, sx, y, W) {
+    let g = '';
+    const fine = x1 - x0 < 60;
+    for (let i = 0; i <= 6; i++) { const x = x0 + (x1 - x0) * i / 6;
+      g += `<text x="${sx(x)}" y="${y}" text-anchor="middle">${fine ? fmt(x, 1) + ' s' : mmss(x)}</text>`; }
+    return g;
+  }
+  function faultBandsSvg(x0, x1, sx, top, bottom) {
+    let g = '';
+    for (const f of faults) {
+      const a = Math.max(x0, f.t0), b = Math.min(x1, f.t1 == null ? f.t0 + (x1 - x0) / 300 : f.t1);
+      if (b < a) continue;
+      g += `<rect x="${sx(a)}" y="${top}" width="${Math.max(2, sx(b) - sx(a))}" height="${bottom - top}" fill="${css('--fail')}" opacity="${f.t1 == null ? 0.6 : 0.12}"><title>${esc(f.n + '. ' + f.text.replace(/<[^>]+>/g, ''))}</title></rect>
+        <text x="${sx(a) + 3}" y="${top + 11}" class="bandn">${f.n}</text>`;
+    }
+    return g;
+  }
+
+  function drawFleet() {
+    const claims = ev.filter(e => e.ph === 'CLAIM_BATCH' || e.ph === 'NODE' || MARK[e.ph] || e.ph === 'RECEIVED' || e.ph === 'MARK_RETRY');
+    const nodes = [...new Set(ev.filter(e => e.ph === 'CLAIM_BATCH').map(e => e.node))].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    if (!nodes.length) { $('j-fleet').innerHTML = '<p class="muted">No claims traced.</p>'; return; }
+    const ts = ev.map(e => e.t), x0 = Math.min(0, ...ts), x1 = Math.max(...ts, x0 + 1);
+    const W = 1200, L = 150, R = 10, rowH = 26, T = 18, H = T + nodes.length * rowH + 22;
+    const sx = (x) => L + (x - x0) / (x1 - x0) * (W - L - R);
+    let g = faultBandsSvg(x0, x1, sx, 4, H - 20);
+    nodes.forEach((n, k) => {
+      const y = T + k * rowH;
+      g += `<rect x="${L}" y="${y}" width="${W - L - R}" height="${rowH - 6}" fill="${css('--panel')}"/>`;
+      g += `<text x="${L - 6}" y="${y + 14}" text-anchor="end" class="rowname">${esc(nameOf(n))}</text>`;
+      // stopped stretches of this replica, from the fault log
+      for (const f of faults) if ((f.f.type === 'stop' || f.f.type === 'kill') && short(f.f.target) === nameOf(n)) {
+        const b = f.t1 == null ? x1 : f.t1;
+        g += `<rect x="${sx(f.t0)}" y="${y}" width="${Math.max(2, sx(b) - sx(f.t0))}" height="${rowH - 6}" fill="${css('--muted')}" opacity="0.35"><title>${esc(nameOf(n))} stopped</title></rect>`;
+      }
+    });
+    for (const e of claims) {
+      const k = nodes.indexOf(e.node); if (k < 0) continue;
+      const y = T + k * rowH, x = sx(e.t);
+      if (e.ph === 'CLAIM_BATCH') g += `<line x1="${x}" x2="${x}" y1="${y + 3}" y2="${y + rowH - 9}" stroke="${css('--s1')}" stroke-width="1" opacity="0.55"/>`;
+      else if (e.ph === 'NODE') g += `<text x="${x}" y="${y + rowH - 9}" class="startmark">▶</text>`;
+      else if (MARK[e.ph]) g += `<text x="${x}" y="${y + 14}" text-anchor="middle" style="fill:${MARK[e.ph][1]}" class="mk">${MARK[e.ph][0]}</text>`;
+      else if (e.ph === 'MARK_RETRY') g += `<circle cx="${x}" cy="${y + 10}" r="2" fill="${css('--warn')}"/>`;
+    }
+    g += axis(x0, x1, sx, H - 6, W);
+    $('j-fleet').innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" class="fleet">${g}</svg>
+      <div class="legend"><span><i style="background:${css('--s1')}"></i>a claim (one poll that found work)</span><span>▶ replica (re)started</span>
+      <span><i style="background:${css('--muted')}"></i>stopped</span><span style="color:${css('--warn')}">✗ send failed</span>
+      <span style="color:${css('--fail')}">◆ claim reaped</span><span style="color:${css('--fail')}">■ dead-lettered</span>
+      <span><i style="background:${css('--fail')};opacity:.3"></i>numbered fault, as in the story</span></div>`;
+  }
+
+  function versionsOf(acc) {
+    const list = acc.list.slice().sort((a, b) => a.t - b.t);
+    const known = list.filter(e => e.v).map(e => e.v);
+    const first = known.length ? Math.min(...known) : 1;
+    let pub = 0;
+    const byV = new Map();
+    for (const e of list) {
+      let v = e.v;
+      if (e.ph === 'PUBLISH_COMMITTED') v = first + pub++;   // publishes commit in version order
+      if (!v) continue;
+      if (!byV.has(v)) byV.set(v, []);
+      byV.get(v).push(e);
+    }
+    return [...byV.entries()].sort((a, b) => a[0] - b[0]);
+  }
+
+  function segments(steps) {
+    const segs = [], marks = [];
+    let state = null, since = null, node = null;
+    const close = (t) => { if (state && since != null && t > since) segs.push({ s: state, a: since, b: t, node }); };
+    const go = (st, t, n) => { close(t); state = st; since = t; if (n != null) node = n; };
+    for (const e of steps) {
+      switch (e.ph) {
+        case 'PUBLISH_COMMITTED': go('wait', e.t, null); break;
+        case 'CLAIMED': if (state == null) since = e.t; go('claimed', e.t, e.node); break;
+        case 'HANDLER_START': go('sending', e.t, e.node); break;
+        case 'DELIVERED': go('transit', e.t); break;
+        case 'RECEIVED': close(e.t); state = null; break;
+        case 'MARK_RETRY': go('backoff', e.t); break;
+        case 'REAPED': go('wait', e.t); marks.push(e); break;
+        case 'MARK_FAILED': close(e.t); state = null; marks.push(e); break;
+        default: if (MARK[e.ph]) marks.push(e);
+      }
+    }
+    return { segs, marks, open: state };
+  }
+
+  function showAccount(k) {
+    const acc = accounts[k];
+    if (!acc) { $('j-gantt').innerHTML = '<p class="muted">No sampled account in this run.</p>'; $('j-log').innerHTML = ''; return; }
+    const vs = versionsOf(acc);
+    const all = acc.list.map(e => e.t), pad = Math.max(0.5, (Math.max(...all) - Math.min(...all)) * 0.03);
+    const x0 = Math.min(...all) - pad, x1 = Math.max(...all) + pad;
+    const W = 1200, L = 70, R = 90, rowH = 22, T = 18, H = T + vs.length * rowH + 22;
+    const sx = (x) => L + (x - x0) / (x1 - x0) * (W - L - R);
+    let g = faultBandsSvg(x0, x1, sx, 4, H - 20);
+    vs.forEach(([v, steps], i) => {
+      const y = T + i * rowH, { segs, marks, open } = segments(steps);
+      g += `<text x="${L - 8}" y="${y + 13}" text-anchor="end" class="rowname">v${v}</text>`;
+      for (const sg of segs) {
+        const [what, c] = SEG[sg.s];
+        g += `<rect x="${sx(sg.a)}" y="${y + 2}" width="${Math.max(1.5, sx(sg.b) - sx(sg.a))}" height="${rowH - 8}" fill="${c}" rx="2">
+          <title>v${v}: ${esc(what)}${sg.node != null && sg.s !== 'wait' ? ' (' + esc(nameOf(sg.node)) + ')' : ''}, ${fmt(sg.b - sg.a, 2)} s</title></rect>`;
+      }
+      for (const e of marks) g += `<text x="${sx(e.t)}" y="${y + 14}" text-anchor="middle" style="fill:${MARK[e.ph][1]}" class="mk"><title>${esc(STEP[e.ph].replace('{n}', nameOf(e.node)))}</title>${MARK[e.ph][0]}</text>`;
+      const tFirst = steps[0].t, done = steps.find(e => e.ph === 'RECEIVED'), dead = steps.find(e => e.ph === 'MARK_FAILED');
+      g += `<text x="${W - R + 6}" y="${y + 13}" class="rowname">${done ? fmt(done.t - tFirst, 2) + ' s' : dead ? 'dead-lettered' : open ? 'not finished' : ''}</text>`;
+    });
+    g += axis(x0, x1, sx, H - 6, W);
+    const partial = !acc.list.some(e => e.ph === 'CLAIMED' || e.ph === 'PUBLISH_COMMITTED');
+    $('j-gantt').innerHTML = `${partial ? '<p class="muted">This account was not in the trace sample: only the steps traced for every event (reaps, failures, skipped writes) are shown.</p>' : ''}
+      <svg viewBox="0 0 ${W} ${H}" width="100%" class="gantt">${g}</svg>
+      <div class="legend">${Object.values(SEG).map(([w, c]) => `<span><i style="background:${c};height:8px"></i>${esc(w)}</span>`).join('')}
+      ${Object.entries({ '✗': 'send failed', '◆': 'claim reaped', '■': 'dead-lettered', '▲': 'gap seen', '●': 'duplicate' }).map(([m, w]) => `<span>${m} ${w}</span>`).join('')}
+      <span class="muted">right: time from first step to the consumer</span></div>`;
+    const rows = vs.flatMap(([v, steps]) => steps.map(e => ({ v, e }))).sort((a, b) => a.e.t - b.e.t);
+    $('j-log').innerHTML = `<details ${rows.length <= 60 ? 'open' : ''}><summary>Step by step (${rows.length} steps)</summary><table class="log"><thead><tr><th class="num">Time</th><th>Event</th><th>What happened</th></tr></thead><tbody>
+      ${rows.map(({ v, e }) => `<tr class="${MARK[e.ph] ? 'flag' : ''}"><td class="num">${mmss(e.t)}${'.' + String(Math.floor(Math.abs(e.t) * 10) % 10)}</td><td>v${v}</td>
+        <td>${esc((STEP[e.ph] || e.ph).replace('{n}', nameOf(e.node)))}</td></tr>`).join('')}</tbody></table></details>`;
+  }
+
+  $('j-run').onchange = (e) => load(+e.target.value);
+  $('j-acc').onchange = (e) => showAccount(+e.target.value);
+  document.addEventListener('click', (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('.follow') : null;
+    if (!el) return;
+    const key = +el.dataset.key; if (!(key >= 0)) return;
+    $('j-run').value = key; load(key);
+    if (el.dataset.agg) { const k = accounts.findIndex(a => a.agg === el.dataset.agg); if (k >= 0) { $('j-acc').value = k; showAccount(k); } }
+    sec.scrollIntoView({ behavior: 'smooth' });
+  });
+  // Start on the most telling run: one that failed a check, else the one with the most traced account steps.
+  const steps = (src) => (src.rep.animation.events || []).filter(e => e[3]).length;
+  const traced = (x) => new Set((x.rep.animation.events || []).map(e => e[3]).filter(Boolean));
+  let start = animSources.findIndex(x => { const t = traced(x); return failedChecks(x.rep).some(r => (r.offenders || []).some(o => t.has(o.agg))); });
+  if (start < 0) start = animSources.findIndex(x => failedChecks(x.rep).length && steps(x) > 20);
+  if (start < 0) start = animSources.reduce((best, x, i) => steps(x) > steps(animSources[best]) ? i : best, 0);
+  $('j-run').value = start;
+  load(start);
+})();
+</script>
+</body>
+</html>

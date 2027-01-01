@@ -1,0 +1,7 @@
+id: S15
+name: Scheduler stealing
+proves: "L4: the app's blocking @Scheduled jobs don't starve the outbox heartbeat (C8)"
+findings: [L4]
+topology: { replicas: 5, profile: perf }
+load: { accounts: 10000, rate: 100, durationSec: 300 }
+warmupSec: 30
