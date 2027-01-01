@@ -57,7 +57,7 @@ final class EmbeddedRun {
     /** The skewed-clock override (L8 API): a class name, so this file compiles without it. */
     static final String SKEWED_CLOCK_CONFIGURATION = "space.aliwassouf.ledgerdemo.embedded.SkewedClockConfiguration";
     /** The H1 audit migration, shared with the compose suite. */
-    static final String AUDIT_MIGRATION = "ledger-service/src/main/resources/db/migration/perf/V100__perf_outbox_audit.sql";
+    static final String AUDIT_MIGRATION = "ledger-sut-aliwassouf/src/main/resources/db/migration/perf/V100__perf_outbox_audit.sql";
 
     private final Scenario sc;
     private final Scenario.Variant variant;

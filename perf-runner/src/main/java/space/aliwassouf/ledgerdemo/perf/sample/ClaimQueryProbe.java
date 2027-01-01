@@ -25,19 +25,24 @@ public final class ClaimQueryProbe {
     }
 
     public static Map<String, Object> capture(Connection c, int batchSize, int partitionCount) {
+        return capture(c, MARKER, batchSize, partitionCount);
+    }
+
+    /** @param marker the comment that starts the library's claim statement (the adapter's claimStatementMarker) */
+    public static Map<String, Object> capture(Connection c, String marker, int batchSize, int partitionCount) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("capturedAt", System.currentTimeMillis());
         try {
             List<Map<String, Object>> rows = Db.query(c, "select calls, round(total_exec_time::numeric, 1) as total_ms, "
                     + "round(mean_exec_time::numeric, 3) as mean_ms, round(max_exec_time::numeric, 3) as max_ms, "
                     + "round(stddev_exec_time::numeric, 3) as stddev_ms, rows, shared_blks_hit, shared_blks_read, query "
-                    + "from pg_stat_statements where query like '%" + MARKER + "%' "
+                    + "from pg_stat_statements where query like '%" + marker.replace("'", "''") + "%' "
                     + "and query not ilike 'explain%' and query not ilike 'prepare%' "
                     + "and dbid = (select oid from pg_database where datname = current_database()) "
                     + "order by calls desc limit 3");
             if (rows.isEmpty()) {
                 out.put("found", false);
-                out.put("note", "no statement containing /* " + MARKER + " */ in pg_stat_statements "
+                out.put("note", "no statement containing /* " + marker + " */ in pg_stat_statements "
                         + "(library before L9, or no poll yet)");
                 return out;
             }

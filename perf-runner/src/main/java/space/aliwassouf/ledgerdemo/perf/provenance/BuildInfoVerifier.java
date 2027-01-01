@@ -24,9 +24,11 @@ import java.util.stream.Stream;
  *   <li>perf-out/build-info.json exists and its version matches outbox.version</li>
  *   <li>the jars in ~/.m2 match the hashes recorded at install time</li>
  *   <li>no library source file is newer than the install (else STALE BUILD, or refuse)</li>
- *   <li>the outbox jars inside the built ledger-service jar match step 2</li>
+ *   <li>the outbox jars inside the built system-under-test jar match step 2</li>
  *   <li>after the image build: the jar inside the image is the one built on the host</li>
  * </ol>
+ * Checks 1 to 4 are about outbox-spring-boot-starter's install record (adapter feature PROVENANCE);
+ * for other libraries only check 5 runs, and the report says the build was not verified.
  */
 public final class BuildInfoVerifier {
 
@@ -35,17 +37,35 @@ public final class BuildInfoVerifier {
 
     private final Path root;
     private final String outboxVersion;
+    /** The system-under-test module whose target/app.jar is checked. */
+    private final String serviceModule;
+    /** Null: checks 1 to 4 apply; else why they don't (another library). */
+    private final String notApplicable;
     private final List<Check> checks = new ArrayList<>();
     private Map<String, Object> buildInfo = Map.of();
     private boolean stale;
     private boolean imageUnverified;
 
     public BuildInfoVerifier(Path root, String outboxVersion) {
+        this(root, outboxVersion, "ledger-sut-aliwassouf", null);
+    }
+
+    public BuildInfoVerifier(Path root, String outboxVersion, String serviceModule, String notApplicable) {
         this.root = root;
         this.outboxVersion = outboxVersion;
+        this.serviceModule = serviceModule;
+        this.notApplicable = notApplicable;
+    }
+
+    private Path serviceJar() {
+        return root.resolve(serviceModule + "/target/app.jar");
     }
 
     public void verifyHostBuild() {
+        if (notApplicable != null) {
+            checks.add(new Check("1", "library build recorded by install-library.sh", true, "not checked: " + notApplicable));
+            return;
+        }
         Path file = root.resolve("perf-out/build-info.json");
         if (!Files.exists(file)) {
             checks.add(new Check("1", "build-info.json present, version matches", false,
@@ -81,7 +101,7 @@ public final class BuildInfoVerifier {
                 stale ? newer.size() + " newer file(s), e.g. " + newer.get(0)
                         + " - run scripts/install-library.sh" : "sources unchanged since " + builtAt));
 
-        Path serviceJar = root.resolve("ledger-service/target/app.jar");
+        Path serviceJar = serviceJar();
         List<String> inner = new ArrayList<>();
         boolean innerOk = Files.exists(serviceJar);
         if (innerOk) {
@@ -102,15 +122,15 @@ public final class BuildInfoVerifier {
                 inner.add(e.toString());
             }
         } else {
-            inner.add("ledger-service/target/app.jar missing");
+            inner.add(serviceModule + "/target/app.jar missing");
         }
-        checks.add(new Check("4", "outbox jars inside ledger-service/target/app.jar match", innerOk,
+        checks.add(new Check("4", "outbox jars inside " + serviceModule + "/target/app.jar match", innerOk,
                 innerOk ? "BOOT-INF/lib matches the installed build" : String.join(", ", inner)));
     }
 
     /** Check 5: the image runs the jar built on the host. */
     public void verifyImage(String image) {
-        String hostSha = sha256(root.resolve("ledger-service/target/app.jar"));
+        String hostSha = sha256(serviceJar());
         Sh.Result result = Sh.run(root.toFile(), null, 120,
                 List.of("docker", "run", "--rm", "--entrypoint", "sha256sum", image, "/app/app.jar"));
         String imageSha = result.ok() ? result.out().trim().split("\\s+")[0] : null;
@@ -139,6 +159,9 @@ public final class BuildInfoVerifier {
     public Map<String, Object> report(boolean allowStale) {
         Map<String, Object> m = new LinkedHashMap<>(buildInfo);
         m.put("expectedVersion", outboxVersion);
+        if (notApplicable != null) {
+            m.put("notVerified", notApplicable);
+        }
         m.put("stale", stale);
         m.put("allowStale", allowStale);
         m.put("imageUnverified", imageUnverified);

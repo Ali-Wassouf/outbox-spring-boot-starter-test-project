@@ -6,7 +6,7 @@
 #   ./scripts/perf.sh --scale full --scenarios all --repeat 3
 #   ./scripts/perf.sh --scenarios S16                   # optional: release vs SNAPSHOT
 #
-# Options are passed to perf-runner (see Main.java): --scenarios, --scale, --repeat,
+# Options are passed to perf-runner (see Main.java): --scenarios, --scale, --repeat, --adapter,
 # --accept-baseline, --allow-stale, --skip-build. SKIP_MVN=1 skips the host build.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,16 @@ cd "$ROOT"
 OUTBOX_VERSION="$(sed -n 's:.*<outbox.version>\(.*\)</outbox.version>.*:\1:p' pom.xml | head -1)"
 echo "== outbox.version ${OUTBOX_VERSION}"
 
-if [[ ! -f perf-out/build-info.json ]]; then
+# The install record is outbox-spring-boot-starter's (adapter aliwassouf-starter, the default).
+ADAPTER=aliwassouf-starter
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    --adapter) ADAPTER="${args[$((i + 1))]:-}" ;;
+    --adapter=*) ADAPTER="${args[$i]#--adapter=}" ;;
+  esac
+done
+if [[ "$ADAPTER" == aliwassouf-starter && ! -f perf-out/build-info.json ]]; then
   echo "perf-out/build-info.json is missing: run ./scripts/install-library.sh first" >&2
   exit 2
 fi

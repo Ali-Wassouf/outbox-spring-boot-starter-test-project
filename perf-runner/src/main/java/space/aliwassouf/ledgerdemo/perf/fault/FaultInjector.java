@@ -1,5 +1,7 @@
 package space.aliwassouf.ledgerdemo.perf.fault;
 
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapters;
 import space.aliwassouf.ledgerdemo.perf.cluster.ComposeCluster;
 import space.aliwassouf.ledgerdemo.perf.cluster.Toxiproxy;
 import space.aliwassouf.ledgerdemo.perf.sample.Db;
@@ -62,6 +64,13 @@ public class FaultInjector implements AutoCloseable {
      * count reached). The load window stays open until each round has finished.
      */
     private final java.util.concurrent.atomic.AtomicInteger roundsInProgress = new java.util.concurrent.atomic.AtomicInteger();
+
+    private OutboxAdapter adapter = OutboxAdapters.defaultAdapter();
+
+    public FaultInjector(ComposeCluster cluster, Samplers samplers, Scenario scenario, OutboxAdapter adapter) {
+        this(cluster, samplers, scenario);
+        this.adapter = adapter;
+    }
 
     public FaultInjector(ComposeCluster cluster, Samplers samplers, Scenario scenario) {
         this.cluster = cluster;
@@ -354,10 +363,12 @@ public class FaultInjector implements AutoCloseable {
     }
 
     private ComposeCluster.Replica replicaHoldingProcessingRows(List<ComposeCluster.Replica> replicas) {
+        if (adapter.busiestOwnerQuery().isEmpty()) {
+            return replicas.get(random.nextInt(replicas.size())); // no claim owners: any replica
+        }
         try (Connection c = Db.connect(Db.LEDGER)) {
-            for (Map<String, Object> row : Db.query(c, "select locked_by, count(*) as n from outbox_event "
-                    + "where status = 'PROCESSING' group by locked_by order by n desc")) {
-                String instance = String.valueOf(row.get("locked_by"));
+            for (Map<String, Object> row : Db.query(c, adapter.busiestOwnerQuery().get())) {
+                String instance = String.valueOf(row.get("owner"));
                 for (ComposeCluster.Replica r : replicas) {
                     if (instance.equals(samplers.instanceByContainer.get(r.containerId()))) {
                         return r;
@@ -372,18 +383,9 @@ public class FaultInjector implements AutoCloseable {
 
     private void ageRows(int count) throws Exception {
         try (Connection c = Db.connect(Db.LEDGER)) {
-            List<Map<String, Object>> rows = Db.query(c, "select id, headers, status from outbox_event "
-                    + "where status in ('PUBLISHED', 'FAILED') order by random() limit " + count);
-            List<String> ids = new ArrayList<>();
-            for (Map<String, Object> row : rows) {
-                ids.add("'" + row.get("id") + "'");
-                agedRows.add(row);
-            }
-            if (!ids.isEmpty()) {
-                Db.exec(c, "update outbox_event set updated_at = updated_at - interval '400 days' where id in ("
-                        + String.join(",", ids) + ")");
-            }
-            record("age-rows", "outbox_event", ids.size() + " rows backdated 400 days", 0);
+            List<Map<String, Object>> rows = adapter.ageRows(c, count);
+            agedRows.addAll(rows);
+            record("age-rows", "outbox", rows.size() + " rows backdated 400 days", 0);
         }
     }
 

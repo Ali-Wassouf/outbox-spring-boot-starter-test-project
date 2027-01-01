@@ -44,6 +44,28 @@ public class Scenario {
     public List<String> outboxVersions = List.of();
     /** Other scenarios whose runs S16 repeats per version. */
     public List<String> repeatScenarios = List.of();
+    /**
+     * Library features (adapter Feature names) the scenario can't run without, beyond the ones its
+     * setup implies (see {@link #requiredFeatures()}). With an adapter that lacks one, the whole
+     * scenario is a SKIP with the reason.
+     */
+    public List<String> requires = List.of();
+
+    /** {@link #requires}, plus PRELOAD for a preload, REQUEUE for a requeue fault and CLEANUP for aged rows. */
+    public java.util.Set<String> requiredFeatures() {
+        java.util.Set<String> all = new java.util.LinkedHashSet<>(requires);
+        if (preload != null) {
+            all.add("PRELOAD");
+        }
+        for (Fault f : faults) {
+            if ("requeue".equals(f.type)) {
+                all.add("REQUEUE");
+            } else if ("age-rows".equals(f.type)) {
+                all.add("CLEANUP");
+            }
+        }
+        return all;
+    }
 
     public static class Topology {
         public int replicas = 1;

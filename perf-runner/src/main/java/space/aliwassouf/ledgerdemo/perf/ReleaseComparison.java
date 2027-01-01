@@ -1,5 +1,6 @@
 package space.aliwassouf.ledgerdemo.perf;
 
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
 import space.aliwassouf.ledgerdemo.perf.analysis.Verdict;
 import space.aliwassouf.ledgerdemo.perf.cluster.ComposeCluster;
 import space.aliwassouf.ledgerdemo.perf.scenario.Scale;
@@ -22,6 +23,7 @@ import java.util.Map;
 final class ReleaseComparison {
 
     private final Path root;
+    private final OutboxAdapter adapter;
     private final Scale scale;
     private final int repeat;
     private final Path out;
@@ -29,9 +31,10 @@ final class ReleaseComparison {
     private final int vmCpus;
     private final Map<String, Object> expectations;
 
-    ReleaseComparison(Path root, Scale scale, int repeat, Path out, ComposeCluster cluster, int vmCpus,
-            Map<String, Object> expectations) {
+    ReleaseComparison(Path root, OutboxAdapter adapter, Scale scale, int repeat, Path out, ComposeCluster cluster,
+            int vmCpus, Map<String, Object> expectations) {
         this.root = root;
+        this.adapter = adapter;
         this.scale = scale;
         this.repeat = repeat;
         this.out = out;
@@ -58,7 +61,7 @@ final class ReleaseComparison {
                 entry.put("version", version);
                 System.out.println("== S16: building the services against outbox " + version);
                 Sh.Result build = Sh.run(root.toFile(), null, 900, List.of("mvn", "-q", "-B", "-DskipTests",
-                        "-Doutbox.version=" + version, "-pl", "ledger-service,ledger-consumer", "-am", "package"));
+                        "-Doutbox.version=" + version, "-pl", adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
                 if (!build.ok()) {
                     entry.put("buildable", false);
                     entry.put("error", "this project does not compile against outbox " + version
@@ -74,7 +77,7 @@ final class ReleaseComparison {
                 List<Map<String, Object>> runs = new ArrayList<>();
                 for (String id : s16.repeatScenarios) {
                     Scenario scenario = ScenarioCatalog.load(root, id, scale);
-                    Map<String, Object> r = Main.runScenario(root, scenario, scale, repeat, out, cluster, version, vmCpus,
+                    Map<String, Object> r = Main.runScenario(root, adapter, scenario, scale, repeat, out, cluster, version, vmCpus,
                             expectations, "S16/" + version + "/" + id);
                     runs.add(r);
                     for (Object v : (List<?>) r.get("variants")) {
@@ -93,7 +96,7 @@ final class ReleaseComparison {
         } finally {
             System.out.println("== S16: rebuilding the services against " + current);
             Sh.run(root.toFile(), null, 900, List.of("mvn", "-q", "-B", "-DskipTests", "-pl",
-                    "ledger-service,ledger-consumer", "-am", "package"));
+                    adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
             cluster.configure(Map.of(), null);
             cluster.build();
         }

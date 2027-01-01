@@ -19,7 +19,8 @@
 
     <modules>
         <module>perf-instrumentation</module>
-        <module>ledger-service</module>
+        <module>ledger-domain</module>
+        <module>ledger-sut-aliwassouf</module>
         <module>ledger-consumer</module>
         <module>perf-runner</module>
         <module>perf-embedded</module>
@@ -50,6 +51,11 @@
             <dependency>
                 <groupId>space.aliwassouf.ledgerdemo</groupId>
                 <artifactId>perf-instrumentation</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf.ledgerdemo</groupId>
+                <artifactId>ledger-domain</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

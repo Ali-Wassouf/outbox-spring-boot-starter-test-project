@@ -1,5 +1,8 @@
 package space.aliwassouf.ledgerdemo.perf.analysis;
 
+import space.aliwassouf.ledgerdemo.perf.adapter.Feature;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapters;
 import space.aliwassouf.ledgerdemo.perf.load.RequestRecord;
 
 import java.nio.charset.StandardCharsets;
@@ -19,6 +22,11 @@ import java.util.zip.CRC32;
  * violation fails the scenario no matter how good the numbers are. The outbox's own status is
  * never trusted on its own: it is joined with the business table and the consumer's table on
  * business_tx_id, and with the trace for the causes of failures.
+ *
+ * <p>C1, C2, C3, C5 and C11 need only the message contract (business_tx_id, account_id,
+ * account_seq) and the adapter's normalised outbox rows, so they hold for any library; order is
+ * judged on the application's account_seq, never on a library's version column. Every other check
+ * needs a {@link Feature} of the library, and is a SKIP with the reason when the adapter lacks it.
  */
 public final class InvariantChecker {
 
@@ -67,6 +75,42 @@ public final class InvariantChecker {
         public AuditChecks.Params audit = new AuditChecks.Params();
         /** Handler timeout, s: a failure up to this long after an outage window still has the outage as cause. */
         public double handlerTimeoutSec = 8;
+        /** The library under test: which checks apply. */
+        public OutboxAdapter adapter = OutboxAdapters.defaultAdapter();
+    }
+
+    /** The features each library-specific check needs (all of them; C10 needs either). */
+    static final Map<String, List<Feature>> NEEDS = new LinkedHashMap<>();
+
+    static {
+        NEEDS.put("C3", List.of(Feature.PER_AGGREGATE_ORDER));
+        NEEDS.put("C5", List.of(Feature.PER_AGGREGATE_ORDER));
+        NEEDS.put("C6", List.of(Feature.ATTEMPTS, Feature.RELAY_TRACE));
+        NEEDS.put("C7", List.of(Feature.ATTEMPTS));
+        NEEDS.put("C8", List.of(Feature.PARTITIONS));
+        NEEDS.put("C12", List.of(Feature.CLAIM_OWNERSHIP));
+        NEEDS.put("C15", List.of(Feature.RETRY_BACKOFF));
+        NEEDS.put("C19", List.of(Feature.GRACEFUL_RELEASE));
+        NEEDS.put("C21", List.of(Feature.CLAIM_OWNERSHIP));
+        NEEDS.put("C22", List.of(Feature.HEAD_MARKER));
+    }
+
+    /** Why the library can't be graded on {@code id}, or null when it can. */
+    public static String unsupportedReason(OutboxAdapter adapter, String id) {
+        return unsupported(adapter, id);
+    }
+
+    static String unsupported(OutboxAdapter adapter, String id) {
+        if (id.equals("C10")) {
+            return adapter.has(Feature.PARTITIONS) || adapter.has(Feature.CLEANUP) ? null
+                    : adapter.name() + " has neither an instance table (PARTITIONS) nor cleanup (CLEANUP)";
+        }
+        for (Feature f : NEEDS.getOrDefault(id, List.of())) {
+            if (!adapter.has(f)) {
+                return adapter.name() + " does not claim " + f + " (" + f.meaning() + ")";
+            }
+        }
+        return null;
     }
 
     private final Input in;
@@ -77,7 +121,12 @@ public final class InvariantChecker {
     private final Set<UUID> faultedEvents = new HashSet<>();
     private final Set<String> lateSends = new HashSet<>();
     private final Map<String, Map<Long, DbSnapshot.Oe>> oeByAgg = new HashMap<>();
+    private final Map<UUID, List<DbSnapshot.Oe>> oeByBtx = new HashMap<>();
     private final Map<UUID, DbSnapshot.Tx> txById = new HashMap<>();
+    /** Business transactions by account and account_seq (message contract). */
+    private final Map<UUID, Map<Long, DbSnapshot.Tx>> txBySeq = new HashMap<>();
+    /** LATE_SEND trace entries (library version) as account#account_seq. */
+    private final Set<String> lateSendSeqs = new HashSet<>();
     private AuditChecks audit;
 
     public InvariantChecker(Input input) {
@@ -123,10 +172,29 @@ public final class InvariantChecker {
         }
         for (DbSnapshot.Oe o : in.db.oe) {
             oeByAgg.computeIfAbsent(o.agg(), k -> new HashMap<>()).put(o.version(), o);
+            if (o.btx() != null) {
+                oeByBtx.computeIfAbsent(o.btx(), k -> new ArrayList<>()).add(o);
+            }
         }
         for (DbSnapshot.Tx t : in.db.tx) {
             txById.put(t.id(), t);
+            txBySeq.computeIfAbsent(t.account(), k -> new HashMap<>()).put(t.seq(), t);
         }
+        // The trace names the library's version; C5 compares account_seq: translate through the row.
+        for (String late : lateSends) {
+            int hash = late.lastIndexOf('#');
+            String agg = late.substring(0, hash);
+            DbSnapshot.Oe o = oeByAgg.getOrDefault(agg, Map.of()).get(Long.parseLong(late.substring(hash + 1)));
+            DbSnapshot.Tx t = o == null || o.btx() == null ? null : txById.get(o.btx());
+            lateSendSeqs.add(t == null ? late : agg + "#" + t.seq());
+        }
+    }
+
+    /** The outbox row of the account's event with this account_seq, or null. */
+    private DbSnapshot.Oe rowOf(UUID account, long seq) {
+        DbSnapshot.Tx t = txBySeq.getOrDefault(account, Map.of()).get(seq);
+        List<DbSnapshot.Oe> rows = t == null ? null : oeByBtx.get(t.id());
+        return rows == null ? null : rows.get(0);
     }
 
     public Map<String, Map<String, Object>> check() {
@@ -136,20 +204,23 @@ public final class InvariantChecker {
             audit = new AuditChecks(in.db.audit, in.audit);
         }
         c1c2();
-        if (in.ordered) {
+        if (unsupported(in.adapter, "C3") != null) {
+            skip("C3", unsupported(in.adapter, "C3"));
+            skip("C5", unsupported(in.adapter, "C5"));
+        } else if (in.ordered) {
             c3c5();
         } else {
             skip("C3", "ordering NONE: order is not guaranteed, so not checked");
             skip("C5", "ordering NONE: order is not guaranteed, so not checked");
         }
         skip("C4", "needs exact timing: checked by perf-embedded (S1, S6, S9)");
-        c6();
-        c7();
-        c8();
+        gated("C6", this::c6);
+        gated("C7", this::c7);
+        gated("C8", this::c8);
         c9();
-        c10();
+        gated("C10", this::c10);
         c11();
-        c22();
+        gated("C22", this::c22);
         auditChecks();
         for (String id : NAMES.keySet()) {
             Map<String, Object> r = results.get(id);
@@ -165,31 +236,36 @@ public final class InvariantChecker {
         return ordered;
     }
 
+    /** Runs the check, or records it as SKIP when the library lacks what it needs. */
+    private void gated(String id, Runnable check) {
+        String why = unsupported(in.adapter, id);
+        if (why != null) {
+            skip(id, why);
+        } else {
+            check.run();
+        }
+    }
+
     // ---------------------------------------------------------------- C1, C2
 
     private void c1c2() {
-        Map<UUID, List<DbSnapshot.Oe>> oeByBtx = new HashMap<>();
-        for (DbSnapshot.Oe o : in.db.oe) {
-            if (o.btx() != null) {
-                oeByBtx.computeIfAbsent(o.btx(), k -> new ArrayList<>()).add(o);
-            }
-        }
         Map<UUID, Set<UUID>> receivedEventsByBtx = new HashMap<>();
         for (DbSnapshot.Re r : in.db.re) {
             if (r.btx() != null) {
-                receivedEventsByBtx.computeIfAbsent(r.btx(), k -> new HashSet<>()).add(r.eventId());
+                Set<UUID> ids = receivedEventsByBtx.computeIfAbsent(r.btx(), k -> new HashSet<>());
+                if (r.eventId() != null) {
+                    ids.add(r.eventId());
+                }
             }
         }
         Set<UUID> aged = new HashSet<>();
         for (Map<String, Object> row : in.agedRows) {
-            Object headers = row.get("headers");
-            if (headers != null) {
-                var m = java.util.regex.Pattern.compile("\"business_tx_id\"\\s*:\\s*\"([^\"]+)\"").matcher(headers.toString());
-                if (m.find()) {
-                    aged.add(UUID.fromString(m.group(1)));
-                }
+            if (row.get("business_tx_id") != null) {
+                aged.add(UUID.fromString(String.valueOf(row.get("business_tx_id"))));
             }
         }
+        // A library that deletes a row once it is delivered leaves no row for a received event.
+        boolean retainsRows = in.adapter.has(Feature.RETAINS_ROWS);
 
         Check c1 = new Check("C1");
         long received = 0;
@@ -203,6 +279,10 @@ public final class InvariantChecker {
             if (rows == null) {
                 if (aged.contains(t.id())) {
                     cleaned++;
+                    continue;
+                }
+                if (!retainsRows && receivedEventsByBtx.containsKey(t.id())) {
+                    received++;
                     continue;
                 }
                 c1.violation("transaction " + t.id() + " (" + t.type() + ") has no outbox row: lost", t.createdMs() * 1000,
@@ -307,7 +387,6 @@ public final class InvariantChecker {
         long duplicates = 0;
         for (Map.Entry<UUID, List<DbSnapshot.Re>> e : byAccount.entrySet()) {
             String agg = e.getKey().toString();
-            Map<Long, DbSnapshot.Oe> versions = oeByAgg.getOrDefault(agg, Map.of());
             Set<Long> seen = new HashSet<>();
             long maxFirst = 0;
             long maxAny = 0;
@@ -321,7 +400,7 @@ public final class InvariantChecker {
                             if (seen.contains(u)) {
                                 continue;
                             }
-                            DbSnapshot.Oe o = versions.get(u);
+                            DbSnapshot.Oe o = rowOf(e.getKey(), u);
                             gaps++;
                             if (o == null || !"FAILED".equals(o.status())) {
                                 c3.violation("gap at v" + u + " before v" + v + " but v" + u + " is "
@@ -335,7 +414,7 @@ public final class InvariantChecker {
                     duplicates++;
                 }
                 if (v < maxAny) {
-                    if (lateSends.contains(agg + "#" + v)) {
+                    if (lateSendSeqs.contains(agg + "#" + v)) {
                         documented++;
                     } else {
                         c5.violation("v" + v + " arrived after v" + maxAny + " had already arrived", r.receivedMs() * 1000,
@@ -674,16 +753,22 @@ public final class InvariantChecker {
     // ---------------------------------------------------------------- C12, C15, C19, C21 (audit)
 
     private void auditChecks() {
-        if (audit == null) {
-            for (String id : List.of("C12", "C15", "C19", "C21")) {
-                skip(id, "audit trigger off in this scenario (audit: false)");
+        for (String id : List.of("C12", "C15", "C19", "C21")) {
+            String why = unsupported(in.adapter, id);
+            if (why != null) {
+                skip(id, why);
+            } else if (audit == null) {
+                skip(id, in.adapter.audit().isEmpty() ? in.adapter.name() + " has no audit trail"
+                        : "audit trigger off in this scenario (audit: false)");
+            } else {
+                results.put(id, switch (id) {
+                    case "C12" -> audit.c12();
+                    case "C15" -> audit.c15();
+                    case "C19" -> audit.c19();
+                    default -> audit.c21();
+                });
             }
-            return;
         }
-        results.put("C12", audit.c12());
-        results.put("C15", audit.c15());
-        results.put("C19", audit.c19());
-        results.put("C21", audit.c21());
     }
 
     /** The audit analysis of this run (null without the trigger), for the report's panels. */
@@ -749,12 +834,13 @@ public final class InvariantChecker {
         for (Map.Entry<UUID, Long> account : in.db.balances.entrySet()) {
             accounts++;
             String agg = account.getKey().toString();
-            Map<Long, DbSnapshot.Oe> versions = oeByAgg.getOrDefault(agg, Map.of());
+            Map<Long, DbSnapshot.Tx> bySeq = txBySeq.getOrDefault(account.getKey(), Map.of());
+            long last = bySeq.keySet().stream().mapToLong(Long::longValue).max().orElse(0);
             Map<Long, DbSnapshot.Re> arrivals = firstArrival.getOrDefault(account.getKey(), Map.of());
             long running = in.openingBalance;
             boolean reported = false;
-            for (long v = 1; v <= versions.size(); v++) {
-                DbSnapshot.Oe o = versions.get(v);
+            for (long v = 1; v <= last; v++) {
+                DbSnapshot.Tx t = bySeq.get(v);
                 DbSnapshot.Re r = arrivals.get(v);
                 if (r != null) {
                     running += signed(r.type(), r.amount());
@@ -767,9 +853,8 @@ public final class InvariantChecker {
                         }
                         running = r.resulting();
                     }
-                } else if (o != null && o.btx() != null && txById.containsKey(o.btx())) {
-                    DbSnapshot.Tx t = txById.get(o.btx());
-                    running += signed(t.type(), t.amount()); // FAILED (or lost: C1) version: take the ledger's record
+                } else if (t != null && oeByBtx.containsKey(t.id())) {
+                    running += signed(t.type(), t.amount()); // FAILED (or stuck: C1) event: take the ledger's record
                 }
             }
             if (running != account.getValue()) {
@@ -777,7 +862,7 @@ public final class InvariantChecker {
                         0, agg, null);
             }
         }
-        c11.detail = accounts + " accounts replayed in version order from the consumer's records";
+        c11.detail = accounts + " accounts replayed in account_seq order from the consumer's records";
         c11.count("accounts", accounts).count("contentMismatches", contentMismatches);
         c11.done();
     }

@@ -32,13 +32,15 @@ the library's own unit/integration tests exercising it in isolation.
                              Postgres (ledger_consumer DB)
 ```
 
-- **`ledger-service`** — the outbox-spring-boot-starter consumer. REST API for account
-  operations (deposit/withdraw/transfer), publishes an outbox event per mutation inside the same
+- **`ledger-service`** — the system under test: `ledger-domain` (REST API for account operations,
+  the business transaction) plus one outbox library's module, `ledger-sut-<library>`
+  (`ledger-sut-aliwassouf` by default). Publishes an outbox event per mutation inside the same
   transaction as the business write, relayed to Kafka by the library. Scaled to 10 replicas behind
   nginx to exercise the library's partitioned horizontal-scaling relay.
-- **`ledger-consumer`** — a plain Kafka consumer (no dependency on the outbox library at all,
-  deliberately — it only knows the wire format). Dedupes by `outbox_event_id`, tracks per-account
-  ordering, exposes a verification summary endpoint.
+- **`ledger-consumer`** — a plain Kafka consumer (no dependency on any outbox library at all,
+  deliberately — it only knows the wire format). Reads the message contract from the payload,
+  records every delivery, tracks per-account order on `account_seq`, exposes a verification
+  summary endpoint.
 - **Postgres** — one instance, two databases (`ledger`, `ledger_consumer`).
 - **Kafka** — single-node KRaft broker, topic `account-events` keyed by `accountId`.
 - **nginx** — the only host-facing entrypoint for `ledger-service` (a scaled service can't publish
@@ -91,7 +93,7 @@ Smoke scale caps every topology at 4 replicas (the report says "smoke: replicas 
 ```
 
 C12, C15, C19 and C21 read the **audit trail** (H1): with `audit: true` in a scenario, the runner sets
-`PERF_AUDIT=true` and Flyway also applies `ledger-service/src/main/resources/db/migration/perf`
+`PERF_AUDIT=true` and Flyway also applies `ledger-sut-aliwassouf/src/main/resources/db/migration/perf`
 (`outbox_event_audit` and its trigger, `db_time = clock_timestamp()`), so every state change is
 recorded on the database's clock. Without it those invariants are SKIP; the report labels each
 scenario "audit trigger on/off". Each invariant has synthetic unit tests that make it fail
@@ -105,8 +107,51 @@ curl -X POST localhost:8080/accounts -H 'Content-Type: application/json' -d '{"o
 curl localhost:8081/verification/summary
 ```
 
-See each subproject's own README (`ledger-service/README.md`, `ledger-consumer/README.md`) for
+See each subproject's own README (`ledger-sut-aliwassouf/README.md`, `ledger-consumer/README.md`) for
 details on that service specifically.
+
+## Testing another outbox library
+
+The harness runs the same scenarios against any outbox library that stores its outbox in
+PostgreSQL, and grades each library only on what it claims (design:
+`outbox-perf-harness-any-library.md`). Three pieces are library-neutral:
+
+- **The message contract.** Every event carries `transactionId` (business_tx_id), `accountId` and
+  `accountSeq` in its payload. `accountSeq` is assigned by the application (`account.event_seq`)
+  under the account's row lock, in the business transaction. C1, C2, C3, C5 and C11 compare the
+  business tables with what the consumer received on these fields, so they hold for any library,
+  and order is never judged on a library's own version column.
+- **`ledger-domain`.** Accounts, the HTTP API and the business transaction call one interface,
+  `OutboxPort.publish(AccountTransactionRecordedPayload)`, inside the transaction.
+- **The adapter** (`perf-runner/.../adapter`). `OutboxAdapter` says which module to build, which
+  `Feature`s the library claims, how to read its outbox rows in one normalised shape
+  (`id, account_id, business_tx_id, aggregate_version, status, attempts, created_at, updated_at`,
+  status one of PENDING, PROCESSING, PUBLISHED, FAILED), and where its metrics, audit trail and
+  claim statement are. An invariant whose feature is missing is a SKIP with the reason (C6 needs
+  ATTEMPTS and RELAY_TRACE, C8 PARTITIONS, C12 and C21 CLAIM_OWNERSHIP, and so on). So is a whole
+  scenario whose setup needs one (a preload needs PRELOAD, a requeue REQUEUE, aged rows CLEANUP).
+  The report opens with the adapter, its features and every SKIP with its reason.
+
+```bash
+./scripts/perf.sh --adapter aliwassouf-starter --scale smoke --scenarios S1,S7   # the default
+```
+
+To add a library:
+
+1. Add a module `ledger-sut-<library>`: a Spring Boot app whose application class is in
+   `space.aliwassouf.ledgerdemo.service`, depending on `ledger-domain`, with one `OutboxPort` bean
+   and the library's relay (or CDC connector) sending each event's payload unchanged to
+   `account-events`, keyed by account id. It maps the scenario knobs (`BATCH_SIZE`, `POLL_INTERVAL`,
+   ...) to the library's settings. It also has the library's own migrations; versions 4 and 5 are
+   `ledger-domain`'s (`db/migration/domain`). It exposes `/perf/node` (readiness and replica
+   samples), `/perf/chaos` and `/perf/multi-publish` when scenarios use them, and
+   `/actuator/prometheus`. Copy the Dockerfile.
+2. Add an `OutboxAdapter` and register it in `OutboxAdapters`. Fill in its features from the
+   library's docs and code, not from memory.
+3. Run with `--adapter <name>`. Compose builds `ledger-service` from `SUT_MODULE`, which the runner
+   sets from the adapter. Provenance checks 1 to 4 (`install-library.sh`) and perf-embedded (mode E)
+   are for outbox-spring-boot-starter only; with another library the report says the build was not
+   verified, and mode E is skipped.
 
 ## Project layout
 
@@ -121,10 +166,14 @@ scripts/
   init-db.sql            creates the ledger + ledger_consumer databases
   install-library.sh     installs the library build under test and records its provenance
   perf.sh                builds on the host and runs perf-runner
-ledger-service/          outbox-spring-boot-starter consumer (publisher side), chaos transport, /perf endpoints;
+ledger-domain/           library-neutral ledger: accounts, REST API, business transaction, account_seq,
+                         OutboxPort; db/migration/domain
+ledger-sut-aliwassouf/   the system under test for outbox-spring-boot-starter (compose service ledger-service):
+                         OutboxPort, Kafka handler, chaos transport, /perf endpoints, outbox DDL;
                          db/migration/perf (H1 audit, only with PERF_AUDIT=true)
 ledger-consumer/         plain Kafka consumer (subscriber side), stores every delivery
 perf-instrumentation/    NDJSON tracing of the relay, shared by the services and perf-embedded
-perf-runner/             scenarios, load generator, samplers, faults, invariants, metrics, HTML report
+perf-runner/             scenarios, load generator, samplers, faults, invariants, metrics, HTML report;
+                         adapter/ (OutboxAdapter, Feature, one adapter per library)
 perf-embedded/           N relay instances in one JVM against Testcontainers Postgres (C4, exact timing)
 ```

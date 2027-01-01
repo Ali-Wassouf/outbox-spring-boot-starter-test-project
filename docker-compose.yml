@@ -99,7 +99,7 @@ services:
     mem_limit: 128m
 
   ledger-service:
-    build: ./ledger-service
+    build: ./${SUT_MODULE:-ledger-sut-aliwassouf}
     environment:
       DB_HOST: toxiproxy
       DB_PORT: "15432"

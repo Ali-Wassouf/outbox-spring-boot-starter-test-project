@@ -79,8 +79,8 @@ class InvariantCheckerTest {
         UUID account = UUID.randomUUID();
         DbSnapshot db = new DbSnapshot();
         db.auditEnabled = true;
-        db.tx.add(new DbSnapshot.Tx(tx1, account, "DEPOSIT", 100, 100, hostMs));
-        db.tx.add(new DbSnapshot.Tx(tx2, account, "DEPOSIT", 100, 200, hostMs));
+        db.tx.add(new DbSnapshot.Tx(tx1, account, 1, "DEPOSIT", 100, 100, hostMs));
+        db.tx.add(new DbSnapshot.Tx(tx2, account, 2, "DEPOSIT", 100, 200, hostMs));
         db.oe.add(new DbSnapshot.Oe(ev1, account.toString(), 1, "FAILED", 5, tx1, hostMs, hostMs));
         db.oe.add(new DbSnapshot.Oe(ev2, account.toString(), 2, "PUBLISHED", 0, tx2, hostMs, hostMs));
         db.re.add(new DbSnapshot.Re(1, ev2, tx2, account, 2, "DEPOSIT", 100, 200, hostMs, hostMs, "APPLIED"));

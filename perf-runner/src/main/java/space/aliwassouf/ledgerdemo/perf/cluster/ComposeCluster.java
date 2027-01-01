@@ -31,6 +31,8 @@ public class ComposeCluster {
     }
 
     private final Path root;
+    /** Set once per run by the adapter (SUT_MODULE: which ledger-sut-<library> module is ledger-service). */
+    private Map<String, String> baseEnv = Map.of();
     private Map<String, String> env = new LinkedHashMap<>();
     private String profile;
     /** How many of the replicas run as ledger-service-skewed (S19). */
@@ -61,9 +63,17 @@ public class ComposeCluster {
         configure(environment, composeProfile, 0);
     }
 
+    /** Variables every compose call gets, under the scenario's own (the adapter's SUT_MODULE). */
+    public void baseEnv(Map<String, String> environment) {
+        this.baseEnv = Map.copyOf(environment);
+        this.env = new LinkedHashMap<>(baseEnv);
+        this.env.putAll(env);
+    }
+
     /** @param skewedReplicas how many of the replicas run with a skewed clock (SKEW from env). */
     public void configure(Map<String, String> environment, String composeProfile, int skewedReplicas) {
-        this.env = new LinkedHashMap<>(environment);
+        this.env = new LinkedHashMap<>(baseEnv);
+        this.env.putAll(environment);
         this.profile = composeProfile;
         this.skewed = skewedReplicas;
     }

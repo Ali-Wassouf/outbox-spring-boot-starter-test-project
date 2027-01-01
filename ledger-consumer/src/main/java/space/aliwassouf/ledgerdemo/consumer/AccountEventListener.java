@@ -13,7 +13,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Batch listener (finding T11): one database transaction per poll instead of a flush per message,
+ * Reads the message contract (business_tx_id, account_id, account_seq) from the payload, so it works
+ * with any outbox library; the outbox_event_id and aggregate_version headers are recorded when the
+ * library sends them. Batch listener (finding T11): one database transaction per poll instead of a flush per message,
  * with {@code concurrency} listener threads (one per topic partition by default). Records are keyed
  * by account, so one account's records are always handled by one thread, in partition order.
  */
@@ -42,11 +44,15 @@ public class AccountEventListener {
                     objectMapper.readValue(record.value(), AccountTransactionRecordedMessage.class);
             String btxHeader = optionalHeader(record, BUSINESS_TX_ID_HEADER);
             String sequence = optionalHeader(record, SEQUENCE_NUMBER_HEADER);
+            String eventId = optionalHeader(record, OUTBOX_EVENT_ID_HEADER);
+            String version = optionalHeader(record, AGGREGATE_VERSION_HEADER);
             deliveries.add(new ReceivedEventStore.Delivery(
-                    UUID.fromString(requireHeader(record, OUTBOX_EVENT_ID_HEADER)),
-                    btxHeader != null ? UUID.fromString(btxHeader) : message.transactionId(),
+                    eventId == null ? null : UUID.fromString(eventId),
+                    message.transactionId() != null ? message.transactionId()
+                            : btxHeader == null ? null : UUID.fromString(btxHeader),
                     message.accountId(),
-                    Long.parseLong(requireHeader(record, AGGREGATE_VERSION_HEADER)),
+                    accountSeq(message, version),
+                    version == null ? null : Long.parseLong(version),
                     sequence == null ? null : Long.parseLong(sequence),
                     message.type(), message.amountCents(), message.resultingBalanceCents(), message.occurredAt(),
                     record.timestamp() > 0 ? Instant.ofEpochMilli(record.timestamp()) : null,
@@ -55,16 +61,24 @@ public class AccountEventListener {
         store.record(deliveries);
     }
 
+    /**
+     * The contract's account_seq from the payload. Without it (a message from before the contract),
+     * this library's aggregate_version header stands in: the two are assigned under the same lock.
+     */
+    static long accountSeq(AccountTransactionRecordedMessage message, String versionHeader) {
+        if (message.accountSeq() != null) {
+            return message.accountSeq();
+        }
+        if (versionHeader != null) {
+            return Long.parseLong(versionHeader);
+        }
+        throw new IllegalStateException("message for account " + message.accountId()
+                + " has no accountSeq in its payload (message contract) and no aggregate_version header");
+    }
+
     private static String optionalHeader(ConsumerRecord<String, String> record, String key) {
         Header header = record.headers().lastHeader(key);
         return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
     }
 
-    private static String requireHeader(ConsumerRecord<String, String> record, String key) {
-        String value = optionalHeader(record, key);
-        if (value == null) {
-            throw new IllegalStateException("Missing required Kafka header: " + key);
-        }
-        return value;
-    }
 }

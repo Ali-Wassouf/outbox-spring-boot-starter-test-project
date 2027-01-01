@@ -6,6 +6,9 @@ import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
+import space.aliwassouf.ledgerdemo.perf.adapter.MetricNames;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapters;
 import space.aliwassouf.ledgerdemo.perf.cluster.ComposeCluster;
 import space.aliwassouf.ledgerdemo.perf.load.LoadGenerator;
 import space.aliwassouf.ledgerdemo.perf.util.Http;
@@ -27,9 +30,10 @@ import java.util.regex.Pattern;
 
 /**
  * Background sampling during a run (findings T10, T11, T16): Postgres (status counts, oldest
- * PENDING age, commits/rollbacks/deadlocks, locks, wait events, relay_instance), Kafka consumer
- * lag, each replica's /perf/node (every 500ms) and Prometheus metrics, docker stats, host CPU, and
- * the host-to-Postgres clock offset.
+ * PENDING age, commits/rollbacks/deadlocks, locks, wait events, and the adapter's own samples such
+ * as relay_instance), Kafka consumer lag, each replica's /perf/node (every 500ms) and Prometheus
+ * metrics, docker stats, host CPU, and the host-to-Postgres clock offset. Outbox tables and metric
+ * names come from the {@link OutboxAdapter}; metrics are stored under the canonical names.
  */
 public class Samplers implements AutoCloseable {
 
@@ -44,7 +48,11 @@ public class Samplers implements AutoCloseable {
     public final Map<String, String> instanceByContainer = new ConcurrentHashMap<>();
 
     private final ComposeCluster cluster;
+    private final OutboxAdapter adapter;
     private final String retryOverdueSql;
+    /** Library metric name to canonical name (see MetricNames), and the library's own pool name. */
+    private final Map<String, String> canonical;
+    private final String outboxPool;
     private final List<Thread> threads = new ArrayList<>();
     private volatile boolean running = true;
     private volatile List<ComposeCluster.Replica> replicas = List.of();
@@ -54,10 +62,27 @@ public class Samplers implements AutoCloseable {
      *                     seconds since created_at
      */
     public Samplers(ComposeCluster cluster, Double overdueBound) {
+        this(cluster, OutboxAdapters.defaultAdapter(), overdueBound);
+    }
+
+    public Samplers(ComposeCluster cluster, OutboxAdapter adapter, Double overdueBound) {
         this.cluster = cluster;
+        this.adapter = adapter;
         this.retryOverdueSql = overdueBound == null ? null
-                : "select count(*) from outbox_event where status in ('PENDING','PROCESSING') "
-                + "and created_at < localtimestamp - interval '" + overdueBound.longValue() + " seconds'";
+                : adapter.retryOverdueQuery(overdueBound.longValue()).orElse(null);
+        this.canonical = canonicalNames(adapter.metrics());
+        this.outboxPool = adapter.metrics().pool();
+    }
+
+    static Map<String, String> canonicalNames(MetricNames names) {
+        Map<String, String> m = new HashMap<>();
+        for (String c : WANTED) {
+            String lib = names.libraryName(c);
+            if (lib != null) {
+                m.put(lib, c);
+            }
+        }
+        return m;
     }
 
     public void start(boolean withReplicas) {
@@ -120,12 +145,11 @@ public class Samplers implements AutoCloseable {
         Map<String, Object> s = new LinkedHashMap<>();
         s.put("t", System.currentTimeMillis());
         Map<String, Object> status = new LinkedHashMap<>();
-        for (Map<String, Object> row : Db.query(ledger, "select status, count(*) as n from outbox_event group by status")) {
+        for (Map<String, Object> row : Db.query(ledger, adapter.statusCountsQuery())) {
             status.put(String.valueOf(row.get("status")), row.get("n"));
         }
         s.put("status", status);
-        s.put("oldestPendingSec", Db.query(ledger, "select coalesce(extract(epoch from (localtimestamp - min(created_at))), 0) "
-                + "as age from outbox_event where status = 'PENDING'").get(0).get("age"));
+        s.put("oldestPendingSec", Db.query(ledger, adapter.oldestPendingQuery()).get(0).get("age"));
         Map<String, Object> stat = Db.query(ledger, "select xact_commit, xact_rollback, deadlocks from pg_stat_database "
                 + "where datname = 'ledger'").get(0);
         s.putAll(stat);
@@ -143,14 +167,9 @@ public class Samplers implements AutoCloseable {
             waits.put(String.valueOf(row.get("k")), row.get("n"));
         }
         s.put("waits", waits);
-        Map<String, Object> inst = Db.query(ledger, "select count(*) as total, "
-                + "count(*) filter (where last_heartbeat_at > localtimestamp - interval '15 seconds') as live, "
-                + "count(*) filter (where last_heartbeat_at < localtimestamp - interval '170 seconds') as overdue_prune "
-                + "from relay_instance").get(0);
-        s.put("relayInstances", inst.get("total"));
-        s.put("liveInstances", inst.get("live"));
-        s.put("overduePrune", inst.get("overdue_prune"));
-        s.put("sequenceRows", Db.scalar(ledger, "select count(*) from outbox_aggregate_sequence"));
+        for (String query : adapter.extraSampleQueries()) {
+            s.putAll(Db.query(ledger, query).get(0));
+        }
         if (retryOverdueSql != null) {
             s.put("retryOverdue", Db.scalar(ledger, retryOverdueSql));
         }
@@ -225,7 +244,7 @@ public class Samplers implements AutoCloseable {
             "hikaricp_connections_acquire_seconds_count", "process_cpu_usage", "jvm_gc_pause_seconds_sum",
             "kafka_producer_request_latency_avg", "spring_kafka_listener_seconds_sum", "spring_kafka_listener_seconds_count");
 
-    /** The outbox library's own connection pool, when it has one (Hikari pool name "outbox"). */
+    /** outbox-spring-boot-starter's own connection pool (Hikari pool name "outbox"); other adapters name theirs. */
     public static final String OUTBOX_POOL = "outbox";
     private static final Pattern POOL_LABEL = Pattern.compile("[{,]pool=\"([^\"]*)\"");
 
@@ -235,11 +254,23 @@ public class Samplers implements AutoCloseable {
      * (e.g. {@code outbox_pool_pending}), so the application pool's numbers stay its own.
      */
     static void addPromLine(Map<String, Object> sample, String line) {
+        addPromLine(sample, line, Map.of(), OUTBOX_POOL);
+    }
+
+    /**
+     * @param canonical library metric names to the canonical ones they are stored under
+     * @param outboxPool the library's own Hikari pool name, or null
+     */
+    static void addPromLine(Map<String, Object> sample, String line, Map<String, String> canonical, String outboxPool) {
         if (line.startsWith("#")) {
             return;
         }
         Matcher m = METRIC.matcher(line);
-        if (!m.find() || !WANTED.contains(m.group(1))) {
+        if (!m.find()) {
+            return;
+        }
+        String name = canonical.getOrDefault(m.group(1), m.group(1));
+        if (!WANTED.contains(name)) {
             return;
         }
         double v;
@@ -248,10 +279,10 @@ public class Samplers implements AutoCloseable {
         } catch (NumberFormatException e) {
             return;
         }
-        String key = m.group(1);
-        if (key.startsWith("hikaricp_connections") && m.group(2) != null) {
+        String key = name;
+        if (key.startsWith("hikaricp_connections") && m.group(2) != null && outboxPool != null) {
             Matcher pool = POOL_LABEL.matcher(m.group(2));
-            if (pool.find() && pool.group(1).equals(OUTBOX_POOL)) {
+            if (pool.find() && pool.group(1).equals(outboxPool)) {
                 key = "outbox_pool" + key.substring("hikaricp_connections".length());
             }
         }
@@ -273,7 +304,7 @@ public class Samplers implements AutoCloseable {
             s.put("t", System.currentTimeMillis());
             s.put("container", target[0]);
             for (String line : text.split("\n")) {
-                addPromLine(s, line);
+                addPromLine(s, line, canonical, outboxPool);
             }
             prom.add(s);
         }

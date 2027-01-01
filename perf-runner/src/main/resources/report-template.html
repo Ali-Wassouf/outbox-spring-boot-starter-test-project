@@ -149,6 +149,7 @@
   <div class="muted" id="subtitle"></div>
   <nav class="toc" id="toc"></nav>
   <div id="provenance"></div>
+  <div id="adapter"></div>
   <section id="summary"></section>
   <section id="scenarios"></section>
   <section id="animation"></section>
@@ -174,7 +175,7 @@ const color = (i) => css(COLORS[i % COLORS.length]);
 const scenarios = D.scenarios || [];
 
 // ------------------------------------------------------------------ header and provenance
-$('subtitle').textContent = `Run ${D.runId || ''} · scale ${D.scale || ''} · ${D.repeat || 1} repetition(s) · outbox ${D.outboxVersion || ''} · generated ${D.generatedAt || ''}`;
+$('subtitle').textContent = `Run ${D.runId || ''} · ${(D.adapter || {}).name ? 'library ' + D.adapter.name + ' · ' : ''}scale ${D.scale || ''} · ${D.repeat || 1} repetition(s) · outbox ${D.outboxVersion || ''} · generated ${D.generatedAt || ''}`;
 $('toc').innerHTML = ['summary:At a glance','scenarios:Scenarios','animation:Follow one account','bottlenecks:What limited each run',
   'traceability:Findings','environment:Environment','appendix:Appendix']
   .map(s => { const [id, t] = s.split(':'); return `<a href="#${id}">${t}</a>`; }).join('');
@@ -199,6 +200,11 @@ $('toc').innerHTML = ['summary:At a glance','scenarios:Scenarios','animation:Fol
     <table><thead><tr><th></th><th>Check</th><th>Detail</th></tr></thead><tbody>
       ${checks.map(c => `<tr><td>${c.ok ? '✓' : '✗'}</td><td>${esc(c.name)}</td><td>${esc(c.detail)}</td></tr>`).join('')}
     </tbody></table>`;
+  if (!bad && p.notVerified) {
+    $('provenance').innerHTML = `<details class="prov-ok"><summary>Library build not verified: ${esc(p.notVerified)}.
+      ${unverified === false ? 'The Docker image runs the jar built on the host.' : ''} <span class="muted">Details</span></summary>${details}</details>`;
+    return;
+  }
   if (!bad) {
     // Everything matches: one line. The details only matter when a check fails.
     $('provenance').innerHTML = `<details class="prov-ok"><summary>✓ Tested outbox <b>${esc(p.version)}</b>
@@ -209,6 +215,28 @@ $('toc').innerHTML = ['summary:At a glance','scenarios:Scenarios','animation:Fol
   $('provenance').innerHTML = `<div class="banner bad"><div class="big">${flags.join(' · ')}</div>
     <p>The numbers below may not describe the library build you meant to test.
     ${stale ? 'Library sources changed after it was installed: run <code>scripts/install-library.sh</code> and rerun.' : ''}</p>${details}</div>`;
+})();
+
+// ------------------------------------------------------------------ the library under test (adapter)
+(function adapter() {
+  const a = D.adapter;
+  if (!a) return;
+  const features = a.features || [];
+  const claimed = features.filter(f => f.claimed).length;
+  const notGraded = a.notGraded || [];
+  const skips = D.skips || [];
+  const table = `<table><thead><tr><th></th><th>Feature</th><th>Meaning</th><th>Invariants that need it</th></tr></thead><tbody>
+    ${features.map(f => `<tr><td>${f.claimed ? '✓' : '✗'}</td><td><code>${esc(f.feature)}</code></td><td>${esc(f.meaning)}</td>
+      <td>${esc((f.invariants || []).join(', ') || '–')}</td></tr>`).join('')}</tbody></table>`;
+  const skipTable = skips.length ? `<h4>Everything that was not checked, and why</h4>
+    <table><thead><tr><th>Scenario</th><th>What</th><th>Variants</th><th>Why</th></tr></thead><tbody>
+    ${skips.map(x => `<tr><td>${esc(x.scenario)}</td><td>${esc(x.what)}</td><td>${esc(x.variants || '–')}</td><td>${esc(x.why)}</td></tr>`).join('')}</tbody></table>` : '';
+  $('adapter').innerHTML = `<details${notGraded.length ? ' open' : ''}><summary>Library under test: <b>${esc(a.name)}</b>,
+    ${esc(a.library)} (module <code>${esc(a.module)}</code>); claims ${claimed} of ${features.length} features${notGraded.length
+      ? `, so <b>${notGraded.length} invariant(s) are not graded</b>` : ', every invariant applies'}${skips.length ? `; ${skips.length} SKIP(s) in this run` : ''}.
+    <span class="muted">Details</span></summary>
+    <p class="muted">A library is graded only on what it claims: an invariant whose feature is missing is a SKIP with the reason, not a FAIL.</p>
+    ${notGraded.length ? `<ul>${notGraded.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${table}${skipTable}</details>`;
 })();
 
 // ------------------------------------------------------------------ verdict summary
@@ -1370,7 +1398,8 @@ const animSources = [];
     const what = plainWhat(s.proves);
     parts.push(`<h3 id="sc-${esc(s.id)}">${badge(s.verdict)} ${esc(s.id)} · ${esc(s.name)}</h3>
       ${what.length ? `<ul class="what">${what.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-      <div class="muted small">findings ${esc((s.findings || []).join(', '))} · audit trigger ${s.audit ? 'on' : 'off'}${s.scaleNote ? ' · ' + esc(s.scaleNote) : ''}</div>`);
+      <div class="muted small">findings ${esc((s.findings || []).join(', '))} · audit trigger ${s.audit ? 'on' : 'off'}${s.scaleNote ? ' · ' + esc(s.scaleNote) : ''}</div>
+      ${s.skipped ? `<p>${badge('SKIP')} not run: ${esc(s.skipped)}</p>` : ''}`);
     const skewTable = skewSummary(s); if (skewTable) parts.push(skewTable);
     if (s.comparison) {
       parts.push(`<table><thead><tr><th>Outbox version</th><th>Result</th></tr></thead><tbody>${s.comparison.map(c => `<tr><td>${esc(c.version)}</td><td>${c.buildable === false ? `<span class="badge WARN">not buildable</span> <span class="muted">${esc(c.error)}</span>` : (c.runs || []).map(r => `${esc(r.id)} ${badge(r.verdict)}`).join(' ')}</td></tr>`).join('')}</tbody></table>

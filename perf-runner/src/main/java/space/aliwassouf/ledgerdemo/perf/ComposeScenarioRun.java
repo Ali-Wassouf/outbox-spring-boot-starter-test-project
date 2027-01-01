@@ -1,5 +1,6 @@
 package space.aliwassouf.ledgerdemo.perf;
 
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
 import space.aliwassouf.ledgerdemo.perf.analysis.DbSnapshot;
 import space.aliwassouf.ledgerdemo.perf.analysis.InvariantChecker;
 import space.aliwassouf.ledgerdemo.perf.analysis.MetricsAggregator;
@@ -39,14 +40,6 @@ import java.util.function.Supplier;
  */
 public final class ComposeScenarioRun {
 
-    /** Library defaults the scenario env overrides (they mirror docker-compose.yml). */
-    static final Map<String, String> DEFAULT_ENV = Map.ofEntries(
-            Map.entry("BATCH_SIZE", "50"), Map.entry("POLL_INTERVAL", "1s"), Map.entry("ORDERING", "PER_AGGREGATE"),
-            Map.entry("MAX_CLAIMS_PER_AGGREGATE", "10"), Map.entry("PROCESSING_VISIBILITY_TIMEOUT", "5m"),
-            Map.entry("HANDLER_TIMEOUT", "8s"), Map.entry("REAPER_INTERVAL", "1m"), Map.entry("RETRY_MAX_INTERVAL", "5m"),
-            Map.entry("PERF_TRACE_SAMPLE_PERCENT", "1"), Map.entry("CLAIM_STRATEGY", "head-marker"),
-            Map.entry("CIRCUIT_BREAKER", "true"), Map.entry("MAX_BATCHES_PER_POLL", "10"));
-
     /**
      * C19: release bound = shutdown grace period + poll interval + this margin (s). The clock starts
      * at SIGTERM, but the relay stops only after the web server has drained its requests (the
@@ -57,15 +50,17 @@ public final class ComposeScenarioRun {
     static final double RELEASE_MARGIN_SEC = 12;
 
     private final ComposeCluster cluster;
+    private final OutboxAdapter adapter;
     private final Scenario sc;
     private final Scenario.Variant variant;
     private final Path dir;
     private final String outboxVersion;
     private final int vmCpus;
 
-    public ComposeScenarioRun(ComposeCluster cluster, Scenario scenario, Scenario.Variant variant, Path dir,
-            String outboxVersion, int vmCpus) {
+    public ComposeScenarioRun(ComposeCluster cluster, OutboxAdapter adapter, Scenario scenario, Scenario.Variant variant,
+            Path dir, String outboxVersion, int vmCpus) {
         this.cluster = cluster;
+        this.adapter = adapter;
         this.sc = scenario;
         this.variant = variant;
         this.dir = dir;
@@ -76,7 +71,8 @@ public final class ComposeScenarioRun {
     public Map<String, Object> run() throws Exception {
         Files.createDirectories(dir);
         dir.toFile().setWritable(true, false);
-        Map<String, String> env = new LinkedHashMap<>(DEFAULT_ENV);
+        // The library's defaults, then the scenario's; the module maps these knobs to the library's settings.
+        Map<String, String> env = new LinkedHashMap<>(adapter.defaultEnv());
         env.putAll(sc.topology.env);
         int replicas = sc.topology.replicas;
         Scenario.Load load = sc.load;
@@ -123,7 +119,7 @@ public final class ComposeScenarioRun {
                 accounts = DataSetup.accounts(sc.preload.accounts, load.seed);
                 System.out.printf("  -- preloading %,d PENDING rows over %,d accounts%n", sc.preload.pendingRows,
                         accounts.size());
-                DataSetup.preloadOutbox(accounts, sc.preload.pendingRows, 64);
+                DataSetup.preloadOutbox(adapter, accounts, sc.preload.pendingRows, 64);
             } else {
                 accounts = new ArrayList<>();
                 List<DataSetup.Group> groups = new ArrayList<>();
@@ -135,7 +131,7 @@ public final class ComposeScenarioRun {
                     System.out.printf("  -- preloading %,d PENDING rows over %,d accounts (%,d deep)%n", pg.rows,
                             ids.size(), Math.max(1, pg.rows / ids.size()));
                 }
-                DataSetup.preloadOutbox(groups, 64);
+                DataSetup.preloadOutbox(adapter, groups, 64);
             }
             env.put("RELAY_ENABLED", "true");
             cluster.configure(env, sc.topology.profile, skewed);
@@ -144,7 +140,7 @@ public final class ComposeScenarioRun {
         }
 
         Double overdueBound = retryCeiling(env);
-        try (Samplers samplers = new Samplers(cluster, overdueBound)) {
+        try (Samplers samplers = new Samplers(cluster, adapter, overdueBound)) {
             System.out.printf("  -- starting %d replica(s): %s%n", replicas, env);
             cluster.streamLogsTo(dir);
             long startMs = System.currentTimeMillis();
@@ -162,13 +158,13 @@ public final class ComposeScenarioRun {
             }
             samplers.start(true);
             AtomicReference<Map<String, Object>> deepClaim = new AtomicReference<>();
-            if (sc.claimCaptureAtSec != null) {
+            if (sc.claimCaptureAtSec != null && adapter.claimStatementMarker().isPresent()) {
                 long at = System.currentTimeMillis() + (long) (sc.claimCaptureAtSec * 1000);
                 int batch = Integer.parseInt(env.get("BATCH_SIZE"));
                 Thread.ofVirtual().name("claim-probe").start(() -> {
                     ComposeCluster.sleep(Math.max(0, at - System.currentTimeMillis()));
                     try (Connection c = Db.connect(Db.LEDGER)) {
-                        Map<String, Object> m = ClaimQueryProbe.capture(c, batch, 64);
+                        Map<String, Object> m = ClaimQueryProbe.capture(c, adapter.claimStatementMarker().get(), batch, 64);
                         m.put("pendingAtCapture", ((Map<?, ?>) samplers.lastDb().getOrDefault("status", Map.of())).get("PENDING"));
                         deepClaim.set(m);
                         System.out.println("  -- claim query captured at depth " + m.get("pendingAtCapture")
@@ -181,7 +177,7 @@ public final class ComposeScenarioRun {
             if (skewed > 0) {
                 checkSkew(samplers, env.get("FAKETIME"));
             }
-            FaultInjector faults = new FaultInjector(cluster, samplers, sc);
+            FaultInjector faults = new FaultInjector(cluster, samplers, sc, adapter);
             List<String> noChaos = faults.applyChaos(sc.chaos);
             require(noChaos.isEmpty(), "replicas rejected the scenario's chaos settings " + sc.chaos + ": " + noChaos);
             ComposeCluster.sleep(2000);
@@ -219,7 +215,7 @@ public final class ComposeScenarioRun {
             samplers.close();
 
             System.out.println("  -- reading the three tables");
-            DbSnapshot snapshot = DbSnapshot.load();
+            DbSnapshot snapshot = DbSnapshot.load(adapter);
             Map<String, Object> appendix = appendix(Integer.parseInt(env.get("BATCH_SIZE")), deepClaim.get());
             cluster.stopAll(20);
             cluster.saveLogs(dir);
@@ -237,7 +233,8 @@ public final class ComposeScenarioRun {
             ci.faults = faults.log;
             ci.agedRows = faults.agedRows;
             ci.checked = new HashSet<>(sc.invariants);
-            ci.ordered = !"NONE".equals(env.get("ORDERING"));
+            ci.adapter = adapter;
+            ci.ordered = adapter.ordered(env);
             poison(ci);
             ci.openingBalance = DataSetup.OPENING_BALANCE;
             ci.cleanupEnabled = "true".equals(env.get("CLEANUP_ENABLED"));
@@ -341,7 +338,7 @@ public final class ComposeScenarioRun {
         List<UUID> accounts = DataSetup.accounts(sc.consumerOnly.accounts, 7);
         System.out.printf("  -- preloading the topic with %,d messages%n", sc.consumerOnly.messages);
         DataSetup.preloadTopic(accounts, sc.consumerOnly.messages);
-        try (Samplers samplers = new Samplers(cluster, null)) {
+        try (Samplers samplers = new Samplers(cluster, adapter, null)) {
             samplers.start(false);
             long start = System.currentTimeMillis();
             cluster.up(0, "ledger-consumer");
@@ -437,8 +434,11 @@ public final class ComposeScenarioRun {
                     + "order by total_exec_time desc limit 15"));
             // L9: the library's own claim statement (/* outbox_claim */) when pg_stat_statements has it;
             // the plan captured while the backlog was deep (claimCaptureAtSec) beats the one at the end.
-            Map<String, Object> live = ClaimQueryProbe.capture(c, batchSize, 64);
-            a.put("claimQuery", live);
+            Map<String, Object> live = adapter.claimStatementMarker().isEmpty() ? null
+                    : ClaimQueryProbe.capture(c, adapter.claimStatementMarker().get(), batchSize, 64);
+            if (live != null) {
+                a.put("claimQuery", live);
+            }
             if (deepClaim != null) {
                 a.put("claimQueryDeep", deepClaim);
             }
@@ -457,17 +457,15 @@ public final class ComposeScenarioRun {
                             + probe.getOrDefault("analyzeError", probe.get("analyzeNote")) + ")");
                 }
             }
-            if (!a.containsKey("claimPlan")) {
-                a.put("claimPlanSource", "hard-coded copy of the pre-L9 claim query (no /* outbox_claim */ statement found)");
-                a.put("claimPlan", plan(c, "explain (analyze, buffers) select e.* from outbox_event e "
-                    + "where e.status = 'PENDING' and (e.next_retry_at is null or e.next_retry_at <= localtimestamp) "
-                    + "and e.partition_key between 0 and 63 and not exists (select 1 from outbox_event o "
-                    + "where o.aggregate_type = e.aggregate_type and o.aggregate_id = e.aggregate_id "
-                    + "and o.aggregate_version < e.aggregate_version and o.status in ('PENDING', 'PROCESSING')) "
-                    + "order by e.created_at, e.id limit 50 for update"));
+            Map<String, String> plans = adapter.appendixPlans();
+            if (!a.containsKey("claimPlan") && plans.containsKey("claimPlan")) {
+                a.put("claimPlanSource", "hard-coded copy of the pre-L9 claim query (no /* "
+                        + adapter.claimStatementMarker().orElse("claim") + " */ statement found)");
+                a.put("claimPlan", plan(c, plans.get("claimPlan")));
             }
-            a.put("cleanupPlan", plan(c, "explain (analyze, buffers) select e.id from outbox_event e "
-                    + "where e.status = 'PUBLISHED' and e.updated_at < localtimestamp - interval '30 days' limit 500"));
+            if (plans.containsKey("cleanupPlan")) {
+                a.put("cleanupPlan", plan(c, plans.get("cleanupPlan")));
+            }
             a.put("tableSizes", Db.query(c, "select relname, n_live_tup, pg_size_pretty(pg_total_relation_size(relid)) "
                     + "as size from pg_stat_user_tables order by pg_total_relation_size(relid) desc"));
         } catch (Exception e) {

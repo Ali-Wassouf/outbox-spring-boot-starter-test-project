@@ -5,3 +5,5 @@ findings: [L1, L2, L6, B1]
 outboxVersions: ["1.0.0", "1.1.0-SNAPSHOT"]
 repeatScenarios: [S1, S7, S8]
 invariants: []
+# Builds the system under test against two releases of outbox-spring-boot-starter.
+requires: [PROVENANCE]

@@ -1,6 +1,10 @@
 package space.aliwassouf.ledgerdemo.perf;
 
+import space.aliwassouf.ledgerdemo.perf.adapter.Feature;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapter;
+import space.aliwassouf.ledgerdemo.perf.adapter.OutboxAdapters;
 import space.aliwassouf.ledgerdemo.perf.analysis.ExpectationEvaluator;
+import space.aliwassouf.ledgerdemo.perf.analysis.InvariantChecker;
 import space.aliwassouf.ledgerdemo.perf.analysis.Verdict;
 import space.aliwassouf.ledgerdemo.perf.cluster.ComposeCluster;
 import space.aliwassouf.ledgerdemo.perf.provenance.BuildInfoVerifier;
@@ -42,6 +46,7 @@ import java.util.regex.Pattern;
  *   --accept-baseline           store this run's numbers as the baseline of its version line
  *   --allow-stale               run even if library sources changed since install (report says STALE BUILD)
  *   --skip-build                don't rebuild the images
+ *   --adapter NAME              the outbox library under test (default aliwassouf-starter; see OutboxAdapters)
  *   --outbox-version V          default: outbox.version from pom.xml
  *   --root DIR                  the test project (default: current directory)
  * </pre>
@@ -62,15 +67,18 @@ public final class Main {
         boolean allowStale = opts.containsKey("allow-stale");
         boolean acceptBaseline = opts.containsKey("accept-baseline");
         String outboxVersion = opts.getOrDefault("outbox-version", pomOutboxVersion(root));
+        OutboxAdapter adapter = OutboxAdapters.byName(opts.get("adapter"));
         List<String> ids = ScenarioCatalog.parse(opts.getOrDefault("scenarios", "S1"));
         String runId = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC).format(Instant.now());
         Path out = root.resolve("perf-out/" + runId);
         Files.createDirectories(out);
-        System.out.printf("perf-runner %s: scenarios %s, scale %s, repeat %d, outbox %s%n", runId, ids, scale, repeat,
-                outboxVersion);
+        System.out.printf("perf-runner %s: scenarios %s, scale %s, repeat %d, adapter %s (%s), outbox %s%n", runId, ids,
+                scale, repeat, adapter.name(), adapter.serviceModule(), outboxVersion);
 
         // ---- provenance (phase 0)
-        BuildInfoVerifier provenance = new BuildInfoVerifier(root, outboxVersion);
+        BuildInfoVerifier provenance = new BuildInfoVerifier(root, outboxVersion, adapter.serviceModule(),
+                adapter.has(Feature.PROVENANCE) ? null
+                        : adapter.name() + " has no install record (scripts/install-library.sh is for outbox-spring-boot-starter)");
         provenance.verifyHostBuild();
         provenance.checks().forEach(c -> System.out.printf("  [%s] %s: %s%n", c.ok() ? "ok" : "FAIL", c.name(), c.detail()));
         if (!provenance.hostChecksPassed() && !(allowStale && provenance.onlyStale())) {
@@ -78,11 +86,12 @@ public final class Main {
                     ? "library sources changed since install, run scripts/install-library.sh (or pass --allow-stale)"
                     : "provenance checks failed: run scripts/install-library.sh, then scripts/perf.sh");
             Json.writeFile(out.resolve("results.json"), Map.of("runId", runId, "provenance", provenance.report(allowStale),
-                    "error", "provenance checks failed"));
+                    "adapter", adapterReport(adapter), "error", "provenance checks failed"));
             System.exit(2);
         }
 
         ComposeCluster cluster = new ComposeCluster(root);
+        cluster.baseEnv(Map.of("SUT_MODULE", adapter.serviceModule()));
         boolean needsCompose = ids.stream().anyMatch(id -> ScenarioCatalog.load(root, id, scale).where.contains("C")
                 || id.equals("S16"));
         if (needsCompose && !opts.containsKey("skip-build")) {
@@ -104,9 +113,11 @@ public final class Main {
         for (String id : ids) {
             Scenario scenario = ScenarioCatalog.load(root, id, scale);
             System.out.printf("%n== %s %s%n", scenario.id, scenario.name);
-            Map<String, Object> result = id.equals("S16")
-                    ? new ReleaseComparison(root, scale, repeat, out, cluster, vmCpus, expectations).run(scenario)
-                    : runScenario(root, scenario, scale, repeat, out, cluster, outboxVersion, vmCpus,
+            String unsupported = unsupportedScenario(adapter, scenario);
+            Map<String, Object> result = unsupported != null ? skippedScenario(scenario, outboxVersion, unsupported)
+                    : id.equals("S16")
+                    ? new ReleaseComparison(root, adapter, scale, repeat, out, cluster, vmCpus, expectations).run(scenario)
+                    : runScenario(root, adapter, scenario, scale, repeat, out, cluster, outboxVersion, vmCpus,
                     expectations, null);
             scenarioResults.add(result);
             overall = Verdict.worst(overall, Verdict.valueOf(String.valueOf(result.get("verdict"))));
@@ -114,24 +125,58 @@ public final class Main {
             if (acceptBaseline) {
                 acceptBaseline(root, outboxVersion, result, runId);
             }
-            writeResults(out, runId, scale, repeat, outboxVersion, provenance, allowStale, environment, scenarioResults);
+            writeResults(out, runId, scale, repeat, outboxVersion, adapter, provenance, allowStale, environment,
+                    scenarioResults);
         }
 
-        Map<String, Object> results = writeResults(out, runId, scale, repeat, outboxVersion, provenance, allowStale,
-                environment, scenarioResults);
+        Map<String, Object> results = writeResults(out, runId, scale, repeat, outboxVersion, adapter, provenance,
+                allowStale, environment, scenarioResults);
         Path report = ReportWriter.writeInto(out, results);
         System.out.printf("%nOverall: %s%nReport: %s%n", overall, report);
         Files.writeString(root.resolve("perf-out/latest"), out.toString(), StandardCharsets.UTF_8);
         System.exit(overall == Verdict.FAIL ? 1 : 0);
     }
 
+    /** Why this adapter can't run the scenario at all (a feature its setup needs), or null. */
+    static String unsupportedScenario(OutboxAdapter adapter, Scenario scenario) {
+        List<String> missing = new ArrayList<>();
+        for (String f : scenario.requiredFeatures()) {
+            Feature feature = Feature.valueOf(f);
+            if (!adapter.has(feature)) {
+                missing.add(f + " (" + feature.meaning() + ")");
+            }
+        }
+        boolean compose = scenario.where.contains("C");
+        if (!compose && !adapter.embedded()) {
+            missing.add("perf-embedded, which runs only outbox-spring-boot-starter");
+        }
+        return missing.isEmpty() ? null : adapter.name() + " lacks " + String.join(", ", missing);
+    }
+
+    static Map<String, Object> skippedScenario(Scenario scenario, String outboxVersion, String why) {
+        System.out.println("  -- SKIP: " + why);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", scenario.id);
+        result.put("name", scenario.name);
+        result.put("proves", scenario.proves);
+        result.put("findings", scenario.findings);
+        result.put("where", scenario.where);
+        result.put("outboxVersion", outboxVersion);
+        result.put("invariantsChecked", scenario.invariants);
+        result.put("variants", List.of());
+        result.put("skipped", why);
+        result.put("verdict", Verdict.SKIP.name());
+        return result;
+    }
+
     /** Runs every variant and repetition of one scenario and scores it. */
-    static Map<String, Object> runScenario(Path root, Scenario scenario, Scale scale, int repeat, Path out,
-            ComposeCluster cluster, String outboxVersion, int vmCpus, Map<String, Object> expectations,
+    static Map<String, Object> runScenario(Path root, OutboxAdapter adapter, Scenario scenario, Scale scale, int repeat,
+            Path out, ComposeCluster cluster, String outboxVersion, int vmCpus, Map<String, Object> expectations,
             String label) throws Exception {
         String sid = label == null ? scenario.id : label;
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", sid);
+        result.put("adapter", adapter.name());
         result.put("name", scenario.name);
         result.put("proves", scenario.proves);
         result.put("findings", scenario.findings);
@@ -149,6 +194,10 @@ public final class Main {
         List<Scenario.Variant> list = scenario.variants.isEmpty() ? java.util.Collections.singletonList(null)
                 : scenario.variants;
         for (String mode : scenario.where) {
+            if (mode.equals("E") && !adapter.embedded()) {
+                System.out.println("  -- mode E skipped: perf-embedded runs only outbox-spring-boot-starter");
+                continue;
+            }
             for (Scenario.Variant variant : list) {
                 if (variant != null && variant.where != null && !variant.where.contains(mode)) {
                     continue;
@@ -164,7 +213,7 @@ public final class Main {
                     Map<String, Object> r;
                     try {
                         r = mode.equals("E") ? new EmbeddedLauncher(root, scale, dir).run(fresh, v, rep)
-                                : new ComposeScenarioRun(cluster, fresh, v, dir, outboxVersion, vmCpus).run();
+                                : new ComposeScenarioRun(cluster, adapter, fresh, v, dir, outboxVersion, vmCpus).run();
                     } catch (Exception e) {
                         e.printStackTrace();
                         r = new LinkedHashMap<>();
@@ -371,7 +420,7 @@ public final class Main {
     // ------------------------------------------------------------------ results, baselines
 
     static Map<String, Object> writeResults(Path out, String runId, Scale scale, int repeat, String outboxVersion,
-            BuildInfoVerifier provenance, boolean allowStale, Map<String, Object> environment,
+            OutboxAdapter adapter, BuildInfoVerifier provenance, boolean allowStale, Map<String, Object> environment,
             List<Map<String, Object>> scenarios) {
         Map<String, Object> results = new LinkedHashMap<>();
         results.put("runId", runId);
@@ -379,12 +428,75 @@ public final class Main {
         results.put("scale", scale.name().toLowerCase());
         results.put("repeat", repeat);
         results.put("outboxVersion", outboxVersion);
+        results.put("adapter", adapterReport(adapter));
+        results.put("skips", skipList(scenarios));
         results.put("provenance", provenance.report(allowStale));
         results.put("environment", environment);
         results.put("scenarios", scenarios);
         results.put("traceability", Traceability.table(scenarios));
         Json.writeFile(out.resolve("results.json"), results);
         return results;
+    }
+
+    /** The library under test and what it claims, for the top of the report (plan step 5). */
+    static Map<String, Object> adapterReport(OutboxAdapter adapter) {
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("name", adapter.name());
+        a.put("library", adapter.library());
+        a.put("module", adapter.serviceModule());
+        List<Map<String, Object>> features = new ArrayList<>();
+        for (Feature f : Feature.values()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("feature", f.name());
+            m.put("meaning", f.meaning());
+            m.put("claimed", adapter.has(f));
+            m.put("invariants", f.invariants());
+            features.add(m);
+        }
+        a.put("features", features);
+        List<String> notGraded = new ArrayList<>();
+        for (String id : InvariantChecker.NAMES.keySet()) {
+            String why = InvariantChecker.unsupportedReason(adapter, id);
+            if (why != null) {
+                notGraded.add(id + ": " + why);
+            }
+        }
+        a.put("notGraded", notGraded);
+        return a;
+    }
+
+    /** Every SKIP of the run with its reason: whole scenarios, and invariants per scenario and variant. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> skipList(List<Map<String, Object>> scenarios) {
+        List<Map<String, Object>> skips = new ArrayList<>();
+        for (Map<String, Object> sc : scenarios) {
+            if (sc.get("skipped") != null) {
+                skips.add(Map.of("scenario", String.valueOf(sc.get("id")), "what", "whole scenario",
+                        "why", String.valueOf(sc.get("skipped"))));
+                continue;
+            }
+            // One line per invariant and reason; the variants (and modes) it applies to are listed together.
+            Map<String, List<String>> variantsBySkip = new LinkedHashMap<>();
+            for (Map<String, Object> vr : (List<Map<String, Object>>) sc.getOrDefault("variants", List.of())) {
+                String variant = String.valueOf(vr.getOrDefault("name", "default"));
+                for (Map<String, Object> rep : (List<Map<String, Object>>) vr.getOrDefault("reps", List.of())) {
+                    Map<String, Object> inv = (Map<String, Object>) rep.getOrDefault("invariants", Map.of());
+                    inv.forEach((id, o) -> {
+                        Map<String, Object> r = (Map<String, Object>) o;
+                        if (r != null && "SKIP".equals(r.get("status"))) {
+                            List<String> vs = variantsBySkip.computeIfAbsent(id + "|" + r.get("detail"), k -> new ArrayList<>());
+                            if (!vs.contains(variant)) {
+                                vs.add(variant);
+                            }
+                        }
+                    });
+                }
+            }
+            variantsBySkip.forEach((key, vs) -> skips.add(Map.of("scenario", String.valueOf(sc.get("id")),
+                    "what", key.substring(0, key.indexOf('|')), "variants", String.join(", ", vs),
+                    "why", key.substring(key.indexOf('|') + 1))));
+        }
+        return skips;
     }
 
     static String versionLine(String version) {
