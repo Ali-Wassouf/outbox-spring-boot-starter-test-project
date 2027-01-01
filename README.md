@@ -49,9 +49,18 @@ the library's own unit/integration tests exercising it in isolation.
 ## Prerequisites
 
 - Java 21, Maven 3.9, Docker with at least 5 CPUs and 8 GB for the VM.
-- The outbox library checked out next to this project (`../outbox-spring-boot-starter`), versioned
-  `1.1.0-SNAPSHOT` (`outbox.version` in `pom.xml`). The suite tests that working-tree build,
-  uncommitted changes included, never the published `1.0.0`.
+- For the default library only: outbox-spring-boot-starter checked out next to this project
+  (`../outbox-spring-boot-starter`), versioned `1.1.0-SNAPSHOT` (`outbox.version` in `pom.xml`). The
+  suite tests that working-tree build, uncommitted changes included, never the published `1.0.0`.
+
+The harness itself (`ledger-domain`, `ledger-consumer`, `perf-instrumentation`, `perf-runner`) does
+not depend on any outbox library: `mvn package` builds it with none installed. Each library's modules
+are in a Maven profile, `sut-<adapter>`, and `perf.sh` turns on the one for `--adapter`:
+
+```bash
+mvn package                                  # the harness only
+mvn -P sut-aliwassouf-starter package        # plus outbox-spring-boot-starter's modules
+```
 
 ## Quick start
 
@@ -148,7 +157,10 @@ To add a library:
    `/actuator/prometheus`. Copy the Dockerfile.
 2. Add an `OutboxAdapter` and register it in `OutboxAdapters`. Fill in its features from the
    library's docs and code, not from memory.
-3. Run with `--adapter <name>`. Compose builds `ledger-service` from `SUT_MODULE`, which the runner
+3. Add a profile `sut-<adapter name>` to the root `pom.xml` listing the module (and any tracing
+   module that depends on the library, like `perf-instrumentation-aliwassouf`). Keep the library
+   out of the harness modules, so the harness still builds without it.
+4. Run with `--adapter <name>`. Compose builds `ledger-service` from `SUT_MODULE`, which the runner
    sets from the adapter. Provenance checks 1 to 4 (`install-library.sh`) and perf-embedded (mode E)
    are for outbox-spring-boot-starter only; with another library the report says the build was not
    verified, and mode E is skipped.
@@ -156,7 +168,8 @@ To add a library:
 ## Project layout
 
 ```
-pom.xml                  aggregator; outbox.version selects the library build under test
+pom.xml                  aggregator: the harness modules, plus one profile per library (sut-<adapter>);
+                         outbox.version selects outbox-spring-boot-starter's build under test
 docker-compose.yml       postgres, kafka, toxiproxy, ledger-service, ledger-consumer, nginx (pinned, with limits);
                          ledger-service-skewed (profile "skew", PERF_CLOCK_SKEW, S19)
 docker-compose.perf.yml  perf profile (blocking @Scheduled jobs for S15)
@@ -172,8 +185,10 @@ ledger-sut-aliwassouf/   the system under test for outbox-spring-boot-starter (c
                          OutboxPort, Kafka handler, chaos transport, /perf endpoints, outbox DDL;
                          db/migration/perf (H1 audit, only with PERF_AUDIT=true)
 ledger-consumer/         plain Kafka consumer (subscriber side), stores every delivery
-perf-instrumentation/    NDJSON tracing of the relay, shared by the services and perf-embedded
+perf-instrumentation/    NDJSON tracing and clock alignment, no outbox library; shared by every service
+perf-instrumentation-aliwassouf/
+                         outbox-spring-boot-starter's relay trace hooks (claims, completions, partitions)
 perf-runner/             scenarios, load generator, samplers, faults, invariants, metrics, HTML report;
                          adapter/ (OutboxAdapter, Feature, one adapter per library)
-perf-embedded/           N relay instances in one JVM against Testcontainers Postgres (C4, exact timing)
+perf-embedded/           outbox-spring-boot-starter only: N relay instances in one JVM against Testcontainers Postgres (C4, exact timing)
 ```

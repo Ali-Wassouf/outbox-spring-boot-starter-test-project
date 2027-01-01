@@ -28,7 +28,7 @@
         </dependency>
         <dependency>
             <groupId>space.aliwassouf.ledgerdemo</groupId>
-            <artifactId>perf-instrumentation</artifactId>
+            <artifactId>perf-instrumentation-aliwassouf</artifactId>
         </dependency>
 
         <dependency>

@@ -10,8 +10,9 @@
     </parent>
     <artifactId>perf-instrumentation</artifactId>
     <name>Perf instrumentation</name>
-    <description>Tracing (NDJSON), clock alignment and outbox decorators for the performance lab. Off unless
-        perf.trace.enabled=true.</description>
+    <description>Tracing (NDJSON) and clock alignment for the performance lab, with no outbox library dependency.
+        Off unless perf.trace.enabled=true. outbox-spring-boot-starter's relay hooks are in
+        perf-instrumentation-aliwassouf.</description>
 
     <dependencies>
         <dependency>
@@ -33,12 +34,6 @@
         <dependency>
             <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-        </dependency>
-        <!-- Optional: the consumer uses the tracer but has no outbox dependency. -->
-        <dependency>
-            <groupId>space.aliwassouf</groupId>
-            <artifactId>outbox-spring-boot-starter</artifactId>
-            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

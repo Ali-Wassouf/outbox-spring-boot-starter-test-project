@@ -17,14 +17,27 @@
     <packaging>pom</packaging>
     <name>Ledger demo / outbox performance lab</name>
 
+    <!-- The harness itself: no outbox library in it. Each library's system under test is a profile,
+         sut-<adapter>, which scripts/perf.sh turns on for the adapter it runs (-P sut-<adapter>). -->
     <modules>
         <module>perf-instrumentation</module>
         <module>ledger-domain</module>
-        <module>ledger-sut-aliwassouf</module>
         <module>ledger-consumer</module>
         <module>perf-runner</module>
-        <module>perf-embedded</module>
     </modules>
+
+    <profiles>
+        <!-- outbox-spring-boot-starter (adapter aliwassouf-starter): needs the library in ~/.m2
+             (scripts/install-library.sh). perf-embedded runs its relay in one JVM (mode E). -->
+        <profile>
+            <id>sut-aliwassouf-starter</id>
+            <modules>
+                <module>perf-instrumentation-aliwassouf</module>
+                <module>ledger-sut-aliwassouf</module>
+                <module>perf-embedded</module>
+            </modules>
+        </profile>
+    </profiles>
 
     <properties>
         <java.version>21</java.version>
@@ -51,6 +64,11 @@
             <dependency>
                 <groupId>space.aliwassouf.ledgerdemo</groupId>
                 <artifactId>perf-instrumentation</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>space.aliwassouf.ledgerdemo</groupId>
+                <artifactId>perf-instrumentation-aliwassouf</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

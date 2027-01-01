@@ -61,7 +61,7 @@ final class ReleaseComparison {
                 entry.put("version", version);
                 System.out.println("== S16: building the services against outbox " + version);
                 Sh.Result build = Sh.run(root.toFile(), null, 900, List.of("mvn", "-q", "-B", "-DskipTests",
-                        "-Doutbox.version=" + version, "-pl", adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
+                        "-Doutbox.version=" + version, "-P", adapter.buildProfile(), "-pl", adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
                 if (!build.ok()) {
                     entry.put("buildable", false);
                     entry.put("error", "this project does not compile against outbox " + version
@@ -95,8 +95,8 @@ final class ReleaseComparison {
             }
         } finally {
             System.out.println("== S16: rebuilding the services against " + current);
-            Sh.run(root.toFile(), null, 900, List.of("mvn", "-q", "-B", "-DskipTests", "-pl",
-                    adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
+            Sh.run(root.toFile(), null, 900, List.of("mvn", "-q", "-B", "-DskipTests",
+                    "-P", adapter.buildProfile(), "-pl", adapter.serviceModule() + ",ledger-consumer", "-am", "package"));
             cluster.configure(Map.of(), null);
             cluster.build();
         }

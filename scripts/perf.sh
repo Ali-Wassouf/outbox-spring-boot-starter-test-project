@@ -31,7 +31,8 @@ fi
 
 if [[ "${SKIP_MVN:-0}" != "1" ]]; then
   echo "== building the services, runner and embedded harness on the host"
-  mvn -q -B -DskipTests -Doutbox.version="${OUTBOX_VERSION}" package
+  # The harness builds without an outbox library; the profile sut-<adapter> adds the library's modules.
+  mvn -q -B -DskipTests -Doutbox.version="${OUTBOX_VERSION}" -P "sut-${ADAPTER}" package
 fi
 
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 2; }

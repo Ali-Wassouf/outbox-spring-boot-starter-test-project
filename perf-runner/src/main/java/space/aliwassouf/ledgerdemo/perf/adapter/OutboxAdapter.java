@@ -30,6 +30,14 @@ public interface OutboxAdapter {
     /** The ledger-sut-&lt;library&gt; module compose builds as the ledger-service image. */
     String serviceModule();
 
+    /**
+     * The Maven profile in the root pom that adds this library's modules to the build (its service module and
+     * anything else that depends on the library). The harness modules build without any outbox library.
+     */
+    default String buildProfile() {
+        return "sut-" + name();
+    }
+
     Set<Feature> features();
 
     /** Whether perf-embedded (mode E: relay instances in one JVM, exact timing) can run this library. */

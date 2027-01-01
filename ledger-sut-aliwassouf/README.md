@@ -75,8 +75,9 @@ Key `application.yml` settings (env-overridable — see the file for the full li
 ## Running standalone
 
 ```bash
-mvn clean package -DskipTests
-DB_HOST=localhost DB_PORT=5432 java -jar target/ledger-service-0.1.0-SNAPSHOT.jar
+# from the project root: the module is only in the reactor with its profile
+mvn -P sut-aliwassouf-starter -pl ledger-sut-aliwassouf -am clean package -DskipTests
+DB_HOST=localhost DB_PORT=5432 java -jar ledger-sut-aliwassouf/target/app.jar
 ```
 
 `outbox-spring-boot-starter` resolves straight from Maven Central — just needs a reachable
