@@ -466,6 +466,7 @@ function oneLine(v) {
 function bottleneckMeaning(b) {
   const u = b.util || 0, st = String(b.stage || '');
   if (st === 'load generator' && u >= 0.9) return 'The test harness was the limit: the speed numbers describe the load generator, not the library.';
+  if (st === 'toxiproxy' && u >= 0.9) return 'The test harness was the limit: every Postgres and Kafka call of the replicas passes through toxiproxy, and it ran out of CPU. Adding replicas cannot raise throughput past it; raise TOXIPROXY_CPUS. The speed numbers describe the proxy, not the library.';
   if (u < 0.7) return 'Nothing was near its limit: the run measured the system comfortably below capacity.';
   if (st.startsWith('relay')) return 'The relay\'s poll cycle is the limit, as the throughput model predicts. More replicas, a bigger batch or a shorter poll interval raise it.';
   if (st.includes('CPU')) return `${st} is the limit: the replicas need more CPU (or more replicas) before the relay itself is the limit.`;
@@ -486,7 +487,7 @@ function bottleneckMeaning(b) {
       <td>${esc(bottleneckMeaning(b))}<div class="muted">busiest stages: ${top}${num(b.predictedReplicaRate) != null ? ` · the model says one replica can relay about ${fmt(b.predictedReplicaRate)} events/s` : ''}</div></td></tr>`);
   }
   $('bottlenecks').innerHTML = `<h2>What limited each run</h2><details><summary>Show the table</summary>
-    <p class="muted">For each stage (service CPU, the relay's poll cycle, Postgres, Kafka, the consumer, nginx, the load generator) the share of its capacity it used.
+    <p class="muted">For each stage (service CPU, the relay's poll cycle, Postgres, Kafka, the consumer, nginx, toxiproxy, the load generator) the share of its capacity it used.
     The busiest one is what capped throughput. Read it to know what to tune next, and whether the run measured the library at all.</p>
     <table><thead><tr><th>Run</th><th>Busiest stage</th><th></th><th class="num">Busy</th><th>What it means</th></tr></thead>
     <tbody>${rows.join('') || '<tr><td colspan="5" class="muted">no compose runs</td></tr>'}</tbody></table></details>`;

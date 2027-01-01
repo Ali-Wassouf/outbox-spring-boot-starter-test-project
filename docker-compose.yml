@@ -93,7 +93,9 @@ services:
       - "8474:8474"
     volumes:
       - ./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro
-    cpus: ${TOXIPROXY_CPUS:-0.35}   # peaked at 0.24 (S26); trimmed to fit the Docker VM
+    # Every replica's Postgres and Kafka traffic passes through here. 0.35 is enough for S26 (peak 0.24),
+    # not for S25 at 150 requests/s, which pinned it at the limit (S25 sets 1.0).
+    cpus: ${TOXIPROXY_CPUS:-0.35}
     mem_limit: 128m
 
   ledger-service:

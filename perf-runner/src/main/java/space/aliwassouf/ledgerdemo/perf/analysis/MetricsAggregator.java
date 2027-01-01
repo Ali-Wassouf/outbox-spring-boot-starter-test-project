@@ -733,6 +733,7 @@ public final class MetricsAggregator {
         }
         Map<String, Object> cpuSummary = new LinkedHashMap<>();
         Map<String, Double> utilByGroup = new LinkedHashMap<>();
+        Map<String, Double> p90UtilByGroup = new LinkedHashMap<>();
         for (Map.Entry<String, List<Double>> e : cpu.entrySet()) {
             double limit = in.limits.containsKey(e.getKey()) && in.limits.get(e.getKey()).get("cpus") instanceof Number n
                     && n.doubleValue() > 0 ? n.doubleValue() : 1;
@@ -743,6 +744,7 @@ public final class MetricsAggregator {
                     "limitCpus", limit, "util", Stats.round(util, 3)));
             String group = e.getKey().replaceAll("^perflab-", "").replaceAll("-\\d+$", "");
             utilByGroup.merge(group, util, Math::max);
+            p90UtilByGroup.merge(group, percentile(e.getValue(), 0.9) / (limit * 100), Math::max);
         }
         out.put("cpu", cpuSummary);
         out.put("cpuSeries", cpuSeries);
@@ -873,13 +875,31 @@ public final class MetricsAggregator {
         addStage(stagesUtil, "kafka", utilByGroup.getOrDefault("kafka", 0.0), "CPU share of its limit");
         addStage(stagesUtil, "ledger-consumer", Math.max(utilByGroup.getOrDefault("ledger-consumer", 0.0),
                 lagMax > 10_000 ? 1.0 : lagMax / 10_000), "max of CPU share and consumer lag / 10k");
-        stagesUtil.sort((a, b) -> Double.compare(((Number) b.get("util")).doubleValue(), ((Number) a.get("util")).doubleValue()));
+        // p90, not the mean: the proxy is busy only while requests run, and the drain after them dilutes the mean.
+        addStage(stagesUtil, "toxiproxy", p90UtilByGroup.getOrDefault("toxiproxy", 0.0),
+                "p90 CPU share of its limit (every replica's Postgres and Kafka traffic passes through it)");
+        rankStages(stagesUtil);
         Map<String, Object> bottleneck = new LinkedHashMap<>();
         bottleneck.put("stage", stagesUtil.get(0).get("stage"));
         bottleneck.put("util", stagesUtil.get(0).get("util"));
         bottleneck.put("stages", stagesUtil);
         bottleneck.put("predictedReplicaRate", predicted);
         out.put("bottleneck", bottleneck);
+    }
+
+    /** Stages of the test harness: when one of them is saturated, it limited the run, whatever the other stages say. */
+    static final List<String> HARNESS_STAGES = List.of("load generator", "toxiproxy");
+    static final double HARNESS_SATURATED = 0.9;
+
+    /**
+     * Busiest first, except that a saturated harness stage goes ahead of everything: the relay's util is
+     * delivered rate over the model's rate, so it can pass 1 while the proxy in front of it is the real cap.
+     */
+    static void rankStages(List<Map<String, Object>> stages) {
+        stages.sort(java.util.Comparator
+                .comparing((Map<String, Object> st) -> !(HARNESS_STAGES.contains(st.get("stage"))
+                        && ((Number) st.get("util")).doubleValue() >= HARNESS_SATURATED))
+                .thenComparing(st -> -((Number) st.get("util")).doubleValue()));
     }
 
     private static void addStage(List<Map<String, Object>> list, String stage, double util, String basis) {

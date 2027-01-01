@@ -15,7 +15,11 @@ audit: true
 # the heap filled, and the replicas went silent or were killed at the limit (exit 137) while Postgres
 # sat at 2% CPU. At the 6-replica peak the limits add up to about 10 CPUs and 7.3 GB: this needs a
 # Docker VM of 10 CPUs and 10 GiB (set 28 Dec; at 8 CPUs and 7.7 GiB it was overcommitted).
-topology: { replicas: 2, env: { SVC_CPUS: "1.0", SVC_MEM: "640m", SHUTDOWN_GRACE_PERIOD: "5s" } }
+# Toxiproxy at 1 CPU since 28 Dec: every replica reaches Postgres and Kafka through it, and at its
+# default 0.35 CPU (run 20261228-210653) it sat at its limit for the whole load phase, so the cluster
+# delivered 75 to 95 events/s whether 3 or 6 replicas ran, then 150/s with 2 once the requests stopped.
+# The limits now add up to about 10.75 CPUs at the peak; that run used 34% of the VM at p90.
+topology: { replicas: 2, env: { SVC_CPUS: "1.0", SVC_MEM: "640m", SHUTDOWN_GRACE_PERIOD: "5s", TOXIPROXY_CPUS: "1.0" } }
 load: { accounts: 10000, rate: 150, durationSec: 1080 }
 chaos: { latencyMedianMs: 5, latencyP99Ms: 40 }
 faults:

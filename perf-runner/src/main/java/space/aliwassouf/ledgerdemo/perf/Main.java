@@ -448,10 +448,10 @@ public final class Main {
             Map<String, String> limits = new LinkedHashMap<>();
             limits.put("postgres", "cpus ${PG_CPUS:-1.5}, mem 1g");
             limits.put("kafka", "cpus 1, mem 1g (heap 512m)");
-            limits.put("ledger-service (each)", "cpus ${SVC_CPUS:-0.5}, mem 448m");
+            limits.put("ledger-service (each)", "cpus ${SVC_CPUS:-0.5}, mem ${SVC_MEM:-448m}");
             limits.put("ledger-consumer", "cpus 1, mem 768m");
             limits.put("nginx", "cpus 0.25, mem 128m");
-            limits.put("toxiproxy", "cpus 0.35, mem 128m");
+            limits.put("toxiproxy", "cpus ${TOXIPROXY_CPUS:-0.35}, mem 128m (all Postgres and Kafka traffic of the replicas)");
             env.put("limits", limits);
         } catch (Exception ignored) {
             // optional
